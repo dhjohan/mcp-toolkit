@@ -9,6 +9,9 @@ export function createApp(config: AppConfig) {
   const app = createMcpExpressApp();
   const handler = createMcpHandler(() => buildServer(), {
     responseMode: config.responseMode,
+    // Serve 2025-era requests statelessly, one fresh instance per request.
+    // No session IDs are minted and legacy GET/DELETE are answered with 405.
+    legacy: "stateless",
   });
   const handleMcp = toNodeHandler(handler);
 
