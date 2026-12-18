@@ -26,6 +26,16 @@ statelessly (`legacy: "stateless"` in the SDK handler): each legacy request is
 answered by a fresh server instance. No `Mcp-Session-Id` is minted or
 accepted, and there is no resumable stream.
 
+Negotiation rules observed on the wire:
+
+- Modern requests in `json` mode succeed with `Accept: application/json` alone.
+- Legacy requests must send `Accept: application/json, text/event-stream`;
+  otherwise the SDK answers `406` with JSON-RPC `-32000`.
+- Legacy responses use `text/event-stream` framing regardless of
+  `MCP_RESPONSE_MODE` (the mode setting applies to modern requests only).
+- `GET` and `DELETE /mcp` answer `405 Method Not Allowed` with JSON-RPC
+  `-32000` and `allow: POST`.
+
 The SDK's modern `server/discover` result advertises only modern revisions.
 
 Legacy GET and DELETE (2025-era session operations) are answered with
@@ -77,7 +87,9 @@ are enforced by the contract tests.
 | Invalid tool arguments (`get_server_status`)          | 200  | none          | In-band tool result with `isError: true`                                      |
 | Unknown tool name                                     | 200  | `-32602`      | In-band error; message names the tool                                         |
 | Legacy `initialize` with unrecognized version         | 200  | none          | Negotiated down to the newest legacy revision the SDK supports (`2025-11-25`) |
-| Legacy GET / DELETE                                   | 405  | n/a           | No 2025-era session operations                                                |
+| Legacy `GET` / `DELETE /mcp`                          | 405  | `-32000`      | No 2025-era session operations; `allow: POST`                                 |
+| Legacy request without dual `Accept` header           | 406  | `-32000`      | Legacy requires `application/json, text/event-stream`                         |
+| Any other internal failure                            | 500  | `-32603`      | No internals disclosed                                                        |
 
 Never emitted: stack traces, absolute paths, environment values, or secrets.
 Tool-level failures are in-band results, not transport errors.
@@ -87,7 +99,7 @@ the HTTP status and JSON-RPC code are the stable contract.
 
 ## Response modes
 
-`MCP_RESPONSE_MODE` controls how modern requests are answered:
+`MCP_RESPONSE_MODE` controls how modern requests are answered (legacy responses always use SSE framing):
 
 | Mode             | Behavior                                                                         |
 | ---------------- | -------------------------------------------------------------------------------- |

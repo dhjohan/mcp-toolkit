@@ -162,6 +162,8 @@ export type LegacyRequestOptions = {
   id?: number | string | null;
   /** Optional `MCP-Protocol-Version` header. Legacy requests usually omit it. */
   headerVersion?: string | null;
+  /** `Accept` header value. Defaults to `application/json, text/event-stream`. */
+  accept?: string;
 };
 
 export async function postLegacyMcp<TResult = Record<string, unknown>>(
@@ -172,7 +174,7 @@ export async function postLegacyMcp<TResult = Record<string, unknown>>(
 ): Promise<{ response: Response; body: JsonRpcResponse<TResult> }> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
-    accept: "application/json, text/event-stream",
+    accept: options.accept ?? "application/json, text/event-stream",
   };
   if (options.headerVersion) {
     headers["mcp-protocol-version"] = options.headerVersion;

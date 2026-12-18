@@ -60,6 +60,32 @@ describe("legacy MCP protocol (2025-era)", () => {
     expect(body.result?.structuredContent?.status).toBe("ok");
   });
 
+  it("answers legacy requests with SSE framing", async () => {
+    const { response, body } = await initializeLegacy(
+      server.baseUrl,
+      LEGACY_PROTOCOL_VERSION,
+    );
+
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(body.result?.protocolVersion).toBe(LEGACY_PROTOCOL_VERSION);
+  });
+
+  it("rejects a legacy request without the dual Accept header", async () => {
+    const { response, body } = await postLegacyMcp(
+      server.baseUrl,
+      "initialize",
+      {
+        protocolVersion: LEGACY_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "vitest", version: "1.0.0" },
+      },
+      { accept: "application/json" },
+    );
+
+    expect(response.status).toBe(406);
+    expect(body.error?.code).toBe(-32000);
+  });
+
   it("does not mint or require a session id", async () => {
     const { response } = await initializeLegacy(
       server.baseUrl,
