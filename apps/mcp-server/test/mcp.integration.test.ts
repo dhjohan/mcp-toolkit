@@ -68,6 +68,23 @@ describe("MCP walking skeleton", () => {
     });
   });
 
+  it("rejects a malformed JSON body with a bounded error, not internals", async () => {
+    const response = await fetch(`${server.baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: "{ not valid json",
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    const body = (await response.json()) as { error?: { code: number } };
+    expect(body.error?.code).toBe(-32700);
+    expect(JSON.stringify(body)).not.toMatch(/node_modules|[A-Za-z]:\\|Error:/);
+  });
+
   it("rejects a modern request without required _meta fields", async () => {
     const { response, body } = await postModernMcp(
       server.baseUrl,

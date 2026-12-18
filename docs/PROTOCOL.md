@@ -66,6 +66,7 @@ are enforced by the contract tests.
 
 | Scenario                                              | HTTP | JSON-RPC code | Notes                                                                         |
 | ----------------------------------------------------- | ---- | ------------- | ----------------------------------------------------------------------------- |
+| Body is not valid JSON                                | 400  | `-32700`      | Parse error; no internals disclosed                                           |
 | Missing `_meta` envelope / missing envelope keys      | 400  | `-32602`      | Message names the missing envelope keys                                       |
 | `MCP-Protocol-Version` header disagrees with envelope | 400  | `-32020`      | Header/body cross-check failure                                               |
 | `Mcp-Method` header disagrees with body method        | 400  | `-32020`      | Header/body cross-check failure                                               |
