@@ -22,7 +22,10 @@ afterAll(async () => {
 
 describe("legacy MCP protocol (2025-era)", () => {
   it("answers initialize with the requested legacy protocol version", async () => {
-    const { response, body } = await initializeLegacy(server.baseUrl, LEGACY_PROTOCOL_VERSION);
+    const { response, body } = await initializeLegacy(
+      server.baseUrl,
+      LEGACY_PROTOCOL_VERSION,
+    );
 
     expect(response.status).toBe(200);
     expect(body.error).toBeUndefined();
@@ -31,16 +34,16 @@ describe("legacy MCP protocol (2025-era)", () => {
   });
 
   it("serves tools/list to a legacy client without modern metadata", async () => {
-    const { response, body } = await postLegacyMcp<{ tools: Array<{ name: string }> }>(
-      server.baseUrl,
-      "tools/list",
-      {},
-    );
+    const { response, body } = await postLegacyMcp<{
+      tools: Array<{ name: string }>;
+    }>(server.baseUrl, "tools/list", {});
 
     expect(response.status).toBe(200);
     expect(body.error).toBeUndefined();
     expect(body.result?.tools).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "get_server_status" })]),
+      expect.arrayContaining([
+        expect.objectContaining({ name: "get_server_status" }),
+      ]),
     );
   });
 
@@ -58,11 +61,18 @@ describe("legacy MCP protocol (2025-era)", () => {
   });
 
   it("does not mint or require a session id", async () => {
-    const { response } = await initializeLegacy(server.baseUrl, LEGACY_PROTOCOL_VERSION);
+    const { response } = await initializeLegacy(
+      server.baseUrl,
+      LEGACY_PROTOCOL_VERSION,
+    );
 
     expect(response.headers.get("mcp-session-id")).toBeNull();
 
-    const { response: toolResponse } = await postLegacyMcp(server.baseUrl, "tools/list", {});
+    const { response: toolResponse } = await postLegacyMcp(
+      server.baseUrl,
+      "tools/list",
+      {},
+    );
     expect(toolResponse.headers.get("mcp-session-id")).toBeNull();
   });
 

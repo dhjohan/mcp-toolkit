@@ -25,11 +25,9 @@ describe("MCP walking skeleton", () => {
   });
 
   it("discovers the server and supported versions", async () => {
-    const { response, body } = await postModernMcp<{ supportedVersions: string[] }>(
-      server.baseUrl,
-      "server/discover",
-      {},
-    );
+    const { response, body } = await postModernMcp<{
+      supportedVersions: string[];
+    }>(server.baseUrl, "server/discover", {});
 
     expect(response.status).toBe(200);
     expect(body.error).toBeUndefined();
@@ -37,15 +35,15 @@ describe("MCP walking skeleton", () => {
   });
 
   it("lists the read-only status tool", async () => {
-    const { response, body } = await postModernMcp<{ tools: Array<{ name: string }> }>(
-      server.baseUrl,
-      "tools/list",
-      {},
-    );
+    const { response, body } = await postModernMcp<{
+      tools: Array<{ name: string }>;
+    }>(server.baseUrl, "tools/list", {});
 
     expect(response.status).toBe(200);
     expect(body.result?.tools).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "get_server_status" })]),
+      expect.arrayContaining([
+        expect.objectContaining({ name: "get_server_status" }),
+      ]),
     );
   });
 

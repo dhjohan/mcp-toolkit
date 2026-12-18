@@ -22,14 +22,14 @@ describe("MCP response modes", () => {
     });
 
     it("responds with a single application/json JSON-RPC payload", async () => {
-      const { response, body } = await postModernMcp<{ supportedVersions: string[] }>(
-        server.baseUrl,
-        "server/discover",
-        {},
-      );
+      const { response, body } = await postModernMcp<{
+        supportedVersions: string[];
+      }>(server.baseUrl, "server/discover", {});
 
       expect(response.status).toBe(200);
-      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(response.headers.get("content-type")).toContain(
+        "application/json",
+      );
       expect(body.jsonrpc).toBe("2.0");
       expect(body.result?.supportedVersions).toContain(MODERN_PROTOCOL_VERSION);
     });
@@ -48,14 +48,20 @@ describe("MCP response modes", () => {
 
     it("responds with a request-scoped text/event-stream payload", async () => {
       const { response, body } = await postModernMcp<{
-        structuredContent?: { status: string; service: string; protocol: string };
+        structuredContent?: {
+          status: string;
+          service: string;
+          protocol: string;
+        };
       }>(server.baseUrl, "tools/call", {
         name: "get_server_status",
         arguments: {},
       });
 
       expect(response.status).toBe(200);
-      expect(response.headers.get("content-type")).toContain("text/event-stream");
+      expect(response.headers.get("content-type")).toContain(
+        "text/event-stream",
+      );
       expect(body.result?.structuredContent).toEqual({
         status: "ok",
         service: "mcp-guard",

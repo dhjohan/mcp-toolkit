@@ -114,13 +114,17 @@ export function buildModernRequest(
     "mcp-protocol-version": headerVersion,
   };
 
-  const methodHeader = options.methodHeader === undefined ? method : options.methodHeader;
+  const methodHeader =
+    options.methodHeader === undefined ? method : options.methodHeader;
   if (methodHeader !== null) {
     headers["mcp-method"] = methodHeader;
   }
 
   const nameSource = typeof params.name === "string" ? params.name : undefined;
-  const nameHeader = options.nameHeader === undefined ? (nameSource ?? null) : options.nameHeader;
+  const nameHeader =
+    options.nameHeader === undefined
+      ? (nameSource ?? null)
+      : options.nameHeader;
   if (nameHeader !== null) {
     headers["mcp-name"] = nameHeader;
   }

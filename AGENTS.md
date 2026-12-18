@@ -47,6 +47,10 @@ Application packages keep source under `apps/<name>/src`, tests under `apps/<nam
 
 ## Boundaries and invariants
 
+- Protocol behavior is a contract: any change to the MCP endpoint must keep `docs/PROTOCOL.md` in sync and keep the contract tests in `apps/mcp-server/test/` green.
+- Build modern/legacy test requests with the helpers in `apps/mcp-server/test/helpers/mcp-http.ts`; do not hand-roll request construction in individual tests.
+- Serve legacy MCP traffic only through the SDK's stateless mode. Never add `Mcp-Session-Id` handling, session storage, or the deprecated HTTP+SSE transport.
+- Do not bypass SDK header/body validation with custom middleware or reimplement its error codes.
 - MCP tools must never receive arbitrary SQL from callers or from model output.
 - Until the OAuth resource-server milestone is merged, the HTTP MCP server must bind only to `127.0.0.1`.
 - Tenant identity comes from verified auth claims, never from tool arguments or client-supplied headers alone.

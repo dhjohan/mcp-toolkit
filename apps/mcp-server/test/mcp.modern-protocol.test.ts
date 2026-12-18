@@ -99,14 +99,20 @@ describe("modern MCP protocol (2026-07-28)", () => {
 
     expect(response.status).toBe(404);
     expect(body.error?.code).toBe(-32601);
-    expect(JSON.stringify(body)).not.toMatch(/node_modules|at\s+\w+\s+\(|\\\\|Error:/);
+    expect(JSON.stringify(body)).not.toMatch(
+      /node_modules|at\s+\w+\s+\(|\\\\|Error:/,
+    );
   });
 
   it("rejects invalid tool arguments through the tool error contract, not HTTP 500", async () => {
-    const { response, body } = await postModernMcp(server.baseUrl, "tools/call", {
-      name: "get_server_status",
-      arguments: { unexpected: true },
-    });
+    const { response, body } = await postModernMcp(
+      server.baseUrl,
+      "tools/call",
+      {
+        name: "get_server_status",
+        arguments: { unexpected: true },
+      },
+    );
 
     expect(response.status).toBe(200);
     expect(body.error).toBeUndefined();
@@ -115,10 +121,14 @@ describe("modern MCP protocol (2026-07-28)", () => {
   });
 
   it("rejects a call to an unknown tool through the error contract", async () => {
-    const { response, body } = await postModernMcp(server.baseUrl, "tools/call", {
-      name: "no_such_tool",
-      arguments: {},
-    });
+    const { response, body } = await postModernMcp(
+      server.baseUrl,
+      "tools/call",
+      {
+        name: "no_such_tool",
+        arguments: {},
+      },
+    );
 
     expect(response.status).toBe(200);
     expect(body.error?.code).toBe(-32602);

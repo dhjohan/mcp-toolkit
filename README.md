@@ -15,13 +15,18 @@ See [docs/PLAN_REVIEW.md](docs/PLAN_REVIEW.md) for the implementation review and
 ## Current capabilities
 
 - pnpm workspace with strict TypeScript and shared quality gates
-- MCP `2026-07-28`-oriented Streamable HTTP endpoint at `POST /mcp`
+- MCP `2026-07-28` Streamable HTTP endpoint at `POST /mcp`
+- Legacy 2025-era compatibility served statelessly (no protocol sessions)
 - `server/discover`, `tools/list`, and `tools/call`
 - One read-only tool: `get_server_status`
-- JSON response mode by default for deterministic clients and tests
+- JSON response mode by default for deterministic clients and tests; SSE opt-in via `MCP_RESPONSE_MODE=sse`
 - Unauthenticated localhost-only operation for local development
 
 This is intentionally not production-ready. Do not expose it on a non-loopback interface or use it as an authorization boundary.
+
+## Protocol behavior
+
+The endpoint serves both modern (`2026-07-28`) and legacy 2025-era MCP traffic, always statelessly: no session IDs are minted, and legacy GET/DELETE return `405`. Modern requests carry a per-request `_meta` envelope with matching `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers; mismatches are rejected before dispatch. See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the wire contract, supported error codes, and response modes.
 
 ## Development
 
