@@ -94,12 +94,16 @@ export type ModernRequestOptions = {
   includeMeta?: boolean;
 };
 
-export async function postModernMcp<TResult = Record<string, unknown>>(
-  baseUrl: string,
+export type ModernRequestInit = {
+  headers: Record<string, string>;
+  body: string;
+};
+
+export function buildModernRequest(
   method: string,
   params: Record<string, unknown> = {},
   options: ModernRequestOptions = {},
-): Promise<{ response: Response; body: JsonRpcResponse<TResult> }> {
+): ModernRequestInit {
   const metaVersion = options.metaVersion ?? MODERN_PROTOCOL_VERSION;
   const headerVersion = options.headerVersion ?? metaVersion;
   const includeMeta = options.includeMeta ?? true;
@@ -131,10 +135,20 @@ export async function postModernMcp<TResult = Record<string, unknown>>(
     },
   };
 
+  return { headers, body: JSON.stringify(body) };
+}
+
+export async function postModernMcp<TResult = Record<string, unknown>>(
+  baseUrl: string,
+  method: string,
+  params: Record<string, unknown> = {},
+  options: ModernRequestOptions = {},
+): Promise<{ response: Response; body: JsonRpcResponse<TResult> }> {
+  const init = buildModernRequest(method, params, options);
   const response = await fetch(`${baseUrl}/mcp`, {
     method: "POST",
-    headers,
-    body: JSON.stringify(body),
+    headers: init.headers,
+    body: init.body,
   });
 
   return { response, body: await readJsonRpc<TResult>(response) };
