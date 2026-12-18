@@ -57,10 +57,13 @@ test("forbidden local and credential files are not tracked", () => {
   );
 });
 
-test("local environment template contains placeholders, not private keys", () => {
+test("local environment template contains no credential material", () => {
   const envExample = read(".env.example");
   assert.doesNotMatch(envExample, /BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY/);
-  assert.match(envExample, /replace-with-locally-generated/i);
+  assert.doesNotMatch(
+    envExample,
+    /(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk_live_|xox[abprs]-|password\s*=|secret\s*=|token\s*=)/i,
+  );
 });
 
 test("workflow uses read-only top-level permissions and pinned action SHAs", () => {

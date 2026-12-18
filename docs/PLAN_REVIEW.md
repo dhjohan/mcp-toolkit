@@ -124,7 +124,7 @@ Every slice must end with tests and a small PR. Do not merge a branch containing
 - No Step 1 implementation before the governance/quality PR is approved and merged.
 - Every PR requires its own focused branch, tests, and CI evidence.
 - A failing check is fixed or reported, never waived or silently removed.
-- GitHub Dependency Review should be re-enabled if the repository dependency graph becomes available; current CI uses `pnpm audit` and Trivy as the mandatory vulnerability gates.
+- GitHub Dependency Review is enabled for pull requests; `pnpm audit` and Trivy remain mandatory additional vulnerability gates.
 
 ## Decision
 
