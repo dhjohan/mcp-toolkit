@@ -1,0 +1,4 @@
+title = "MCP toolkit secret scanning"
+
+[extend]
+useDefault = true

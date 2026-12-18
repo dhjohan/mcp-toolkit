@@ -1,34 +1,28 @@
-# mcp-toolkit
+# MCP Guard
 
-A toolkit for building and experimenting with [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers and clients.
+A security-first toolkit for building and evaluating Model Context Protocol (MCP) servers and clients. The project is in its foundation phase; no application runtime is present yet.
 
-## About
+## Planned scope
 
-This project is a general-purpose workspace for MCP-related work: prototyping servers, testing tools and resources, and experimenting with client integrations.
+- OAuth 2.1 resource-server enforcement for MCP endpoints
+- Tenant isolation and role-based tool authorization
+- Transactional previews and human approval for mutating tools
+- PII and secret redaction before tool output reaches an LLM
+- Append-only, tamper-evident audit logging
 
-## Getting Started
+See [docs/PLAN_REVIEW.md](docs/PLAN_REVIEW.md) for the implementation review and sequencing decisions.
 
-<!-- TODO: add setup and usage instructions as the project takes shape -->
+## Development
+
+This repository uses pnpm and strict repository hygiene checks. See [AGENTS.md](AGENTS.md) for contributor commands, [SECURITY.md](SECURITY.md) for private vulnerability reporting, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution requirements and the pull-request checklist.
 
 ```bash
-# clone the repository
-git clone https://github.com/dhjohan/mcp-toolkit.git
-cd mcp-toolkit
+npx --yes pnpm@12.29.0 install --frozen-lockfile
+npx --yes pnpm@12.29.0 verify
 ```
 
-## Project Structure
-
-```
-.
-├── README.md
-├── LICENSE
-└── .gitignore
-```
-
-## Contributing
-
-Contributions, issues, and feature requests are welcome. Feel free to check the [issues page](../../issues) if you want to contribute.
+No production deployment is currently available. Do not use placeholder configuration or synthetic development identities outside local testing.
 
 ## License
 
-Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
+Distributed under the MIT License. See [LICENSE](LICENSE).
