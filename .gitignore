@@ -5,9 +5,24 @@ desktop.ini
 
 # --- Editors / IDEs ---
 .idea/
+.vscode/
+*.code-workspace
 *.swp
 *.swo
 *~
+
+# --- Local AI/agent state ---
+.claude/
+.cursor/
+.windsurf/
+.kilocode/
+.continue/
+.aider*
+.codex/
+.mcp.json
+*.local.json
+*.local.yaml
+*.local.yml
 
 # --- Environment & secrets ---
 .env
@@ -15,6 +30,11 @@ desktop.ini
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+*.keystore
+credentials.json
+service-account*.json
 
 # --- Logs ---
 *.log
@@ -25,8 +45,28 @@ node_modules/
 dist/
 build/
 out/
+coverage/
+.nyc_output/
+.cache/
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 target/
+
+# --- Local databases and dumps ---
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+
+# --- Infrastructure and generated state ---
+.terraform/
+.terraform.lock.hcl
+.serverless/
+.pulumi/
+.vercel/
+.wrangler/

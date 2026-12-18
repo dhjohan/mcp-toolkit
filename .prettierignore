@@ -1,0 +1,9 @@
+.git
+.github
+pnpm-lock.yaml
+node_modules
+coverage
+dist
+build
+out
+LICENSE
