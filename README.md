@@ -10,6 +10,8 @@ A security-first toolkit for building and evaluating Model Context Protocol (MCP
 - PII and secret redaction before tool output reaches an LLM
 - Append-only, tamper-evident audit logging
 
+See [docs/PLAN_REVIEW.md](docs/PLAN_REVIEW.md) for the implementation review and sequencing decisions.
+
 ## Development
 
 This repository uses pnpm and strict repository hygiene checks. See [AGENTS.md](AGENTS.md) for contributor commands, [SECURITY.md](SECURITY.md) for private vulnerability reporting, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution requirements and the pull-request checklist.
