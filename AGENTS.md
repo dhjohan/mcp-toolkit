@@ -61,7 +61,7 @@ gitleaks git . --redact --verbose
 - Before adding a package, verify it exists on its official registry, has maintained ownership, a compatible license, and an acceptable release history.
 - Add the smallest dependency that solves the problem; prefer maintained platform APIs.
 - Pin every GitHub Action to a full commit SHA and keep the version comment accurate.
-- Do not weaken Dependabot, dependency review, audit, or secret-scanning configuration to get a PR merged.
+- Do not weaken Dependabot, CI dependency audits, or secret-scanning configuration to get a PR merged.
 
 ## Hard prohibitions: Don't / Instead / Because
 
