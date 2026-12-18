@@ -4,7 +4,7 @@ Single source of truth for agent and human contributors. Keep changes to this fi
 
 ## Current repository state
 
-The repository currently contains governance, a quality harness, and no application runtime. Do not invent app structure or commands. The MCP implementation begins only after the owner approves the plan baseline.
+The repository contains a pnpm workspace and a minimal `apps/mcp-server` walking skeleton. It exposes an unauthenticated localhost-only MCP endpoint with one read-only tool. Do not add production-facing behavior or claim runtime security before the OAuth resource-server step lands.
 
 ## Commands
 
@@ -20,9 +20,10 @@ Verification:
 npx --yes pnpm@12.29.0 format:check   # formatting
 npx --yes pnpm@12.29.0 lint           # ESLint
 npx --yes pnpm@12.29.0 typecheck      # strict TypeScript/JSDoc checking
-npx --yes pnpm@12.29.0 test           # repository governance tests
+npx --yes pnpm@12.29.0 test           # repository + application tests
+npx --yes pnpm@12.29.0 build          # TypeScript application build
 npx --yes pnpm@12.29.0 audit          # high-severity dependency audit
-npx --yes pnpm@12.29.0 verify         # format + lint + typecheck + tests
+npx --yes pnpm@12.29.0 verify         # format + lint + typecheck + tests + build
 git diff --check             # whitespace/conflict-marker checks
 ```
 
@@ -33,7 +34,7 @@ gitleaks dir . --redact --verbose
 gitleaks git . --redact --verbose
 ```
 
-`pnpm build` does not exist until the implementation plan introduces buildable apps. Do not add a fake build script; add the real build in the same PR as its first source tree.
+Application packages keep source under `apps/<name>/src`, tests under `apps/<name>/test`, and TypeScript build output under `dist/`; generated output is never committed.
 
 ## Git and PR workflow
 
@@ -47,6 +48,7 @@ gitleaks git . --redact --verbose
 ## Boundaries and invariants
 
 - MCP tools must never receive arbitrary SQL from callers or from model output.
+- Until the OAuth resource-server milestone is merged, the HTTP MCP server must bind only to `127.0.0.1`.
 - Tenant identity comes from verified auth claims, never from tool arguments or client-supplied headers alone.
 - Authorization must be enforced at both discovery/filtering time and invocation time.
 - Bearer tokens are never forwarded to databases, logs, downstream services, tool output, or approval flows.

@@ -12,10 +12,11 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test tests/**/*.test.mjs",
+    "typecheck": "tsc --noEmit && pnpm -r --if-present run typecheck",
+    "test": "node --test tests/**/*.test.mjs && pnpm -r --if-present run test",
+    "build": "pnpm -r --if-present run build",
     "audit": "pnpm audit --audit-level high",
-    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
+    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
