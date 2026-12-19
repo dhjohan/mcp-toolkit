@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { createApp } from "../../src/app.js";
+import type { AuthConfig } from "../../src/config.js";
 
 export const MODERN_PROTOCOL_VERSION = "2026-07-28";
 export const LEGACY_PROTOCOL_VERSION = "2025-11-25";
@@ -13,13 +14,15 @@ export type TestServer = {
   close: () => Promise<void>;
 };
 
-export async function startTestServer(
-  config: { responseMode?: "json" | "sse" } = {},
-): Promise<TestServer> {
+export async function startTestServer(config: {
+  responseMode?: "json" | "sse";
+  auth: AuthConfig;
+}): Promise<TestServer> {
   const app = createApp({
     host: "127.0.0.1",
     port: 0,
     responseMode: config.responseMode ?? "json",
+    auth: config.auth,
   });
 
   const server = await new Promise<Server>((resolve, reject) => {
@@ -92,6 +95,8 @@ export type ModernRequestOptions = {
   nameHeader?: string | null;
   /** Include the modern `_meta` envelope. Defaults to `true`. */
   includeMeta?: boolean;
+  /** Bearer token to authenticate with. Omitted means no `Authorization` header. */
+  token?: string;
 };
 
 export type ModernRequestInit = {
@@ -129,6 +134,10 @@ export function buildModernRequest(
     headers["mcp-name"] = nameHeader;
   }
 
+  if (options.token !== undefined) {
+    headers.authorization = `Bearer ${options.token}`;
+  }
+
   const body = {
     jsonrpc: "2.0" as const,
     id: options.id === undefined ? createRequestId() : options.id,
@@ -164,6 +173,8 @@ export type LegacyRequestOptions = {
   headerVersion?: string | null;
   /** `Accept` header value. Defaults to `application/json, text/event-stream`. */
   accept?: string;
+  /** Bearer token to authenticate with. Omitted means no `Authorization` header. */
+  token?: string;
 };
 
 export async function postLegacyMcp<TResult = Record<string, unknown>>(
@@ -178,6 +189,9 @@ export async function postLegacyMcp<TResult = Record<string, unknown>>(
   };
   if (options.headerVersion) {
     headers["mcp-protocol-version"] = options.headerVersion;
+  }
+  if (options.token !== undefined) {
+    headers.authorization = `Bearer ${options.token}`;
   }
 
   const body = {
@@ -198,27 +212,36 @@ export async function postLegacyMcp<TResult = Record<string, unknown>>(
 
 export async function initializeLegacy(
   baseUrl: string,
-  protocolVersion: string = LEGACY_PROTOCOL_VERSION,
+  options: { protocolVersion?: string; token?: string } = {},
 ) {
   return postLegacyMcp<{
     protocolVersion: string;
     capabilities: Record<string, unknown>;
     serverInfo: { name: string; version: string };
-  }>(baseUrl, "initialize", {
-    protocolVersion,
-    capabilities: {},
-    clientInfo: { name: "vitest", version: "1.0.0" },
-  });
+  }>(
+    baseUrl,
+    "initialize",
+    {
+      protocolVersion: options.protocolVersion ?? LEGACY_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "vitest", version: "1.0.0" },
+    },
+    { token: options.token },
+  );
 }
 
 export async function sendMcpRaw(
   baseUrl: string,
   method: "GET" | "DELETE",
+  token?: string,
 ): Promise<Response> {
-  return fetch(`${baseUrl}/mcp`, {
-    method,
-    headers: { accept: "application/json, text/event-stream" },
-  });
+  const headers: Record<string, string> = {
+    accept: "application/json, text/event-stream",
+  };
+  if (token !== undefined) {
+    headers.authorization = `Bearer ${token}`;
+  }
+  return fetch(`${baseUrl}/mcp`, { method, headers });
 }
 
 export type SseEvent = {

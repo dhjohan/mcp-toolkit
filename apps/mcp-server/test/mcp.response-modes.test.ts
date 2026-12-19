@@ -5,26 +5,25 @@ import {
   buildModernRequest,
   parseSseEvents,
   postModernMcp,
-  startTestServer,
-  type TestServer,
 } from "./helpers/mcp-http.js";
+import { startAuthenticatedTestServer, type AuthFixture } from "./helpers/auth-fixture.js";
 
 describe("MCP response modes", () => {
   describe("json mode", () => {
-    let server: TestServer;
+    let fixture: AuthFixture;
 
     beforeAll(async () => {
-      server = await startTestServer({ responseMode: "json" });
+      fixture = await startAuthenticatedTestServer({ responseMode: "json" });
     });
 
     afterAll(async () => {
-      await server.close();
+      await fixture.close();
     });
 
     it("responds with a single application/json JSON-RPC payload", async () => {
       const { response, body } = await postModernMcp<{
         supportedVersions: string[];
-      }>(server.baseUrl, "server/discover", {});
+      }>(fixture.server.baseUrl, "server/discover", {}, { token: fixture.token });
 
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain(
@@ -36,14 +35,14 @@ describe("MCP response modes", () => {
   });
 
   describe("sse mode", () => {
-    let server: TestServer;
+    let fixture: AuthFixture;
 
     beforeAll(async () => {
-      server = await startTestServer({ responseMode: "sse" });
+      fixture = await startAuthenticatedTestServer({ responseMode: "sse" });
     });
 
     afterAll(async () => {
-      await server.close();
+      await fixture.close();
     });
 
     it("responds with a request-scoped text/event-stream payload", async () => {
@@ -53,10 +52,15 @@ describe("MCP response modes", () => {
           service: string;
           protocol: string;
         };
-      }>(server.baseUrl, "tools/call", {
-        name: "get_server_status",
-        arguments: {},
-      });
+      }>(
+        fixture.server.baseUrl,
+        "tools/call",
+        {
+          name: "get_server_status",
+          arguments: {},
+        },
+        { token: fixture.token },
+      );
 
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain(
@@ -70,11 +74,15 @@ describe("MCP response modes", () => {
     });
 
     it("carries exactly one JSON-RPC message for a single tools/call", async () => {
-      const init = buildModernRequest("tools/call", {
-        name: "get_server_status",
-        arguments: {},
-      });
-      const response = await fetch(`${server.baseUrl}/mcp`, {
+      const init = buildModernRequest(
+        "tools/call",
+        {
+          name: "get_server_status",
+          arguments: {},
+        },
+        { token: fixture.token },
+      );
+      const response = await fetch(`${fixture.server.baseUrl}/mcp`, {
         method: "POST",
         headers: init.headers,
         body: init.body,
