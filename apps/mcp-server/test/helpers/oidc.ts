@@ -93,7 +93,10 @@ export async function startTestIssuer(): Promise<TestIssuer> {
     const alg = options.alg ?? "RS256";
     const key = options.wrongKey
       ? { privateKey: wrongKeyPair.privateKey, kid: "foreign" }
-      : { privateKey: keys[alg].privateKey, kid: options.kid ?? DEFAULT_KID[alg] };
+      : {
+          privateKey: keys[alg].privateKey,
+          kid: options.kid ?? DEFAULT_KID[alg],
+        };
 
     const now = Math.floor(Date.now() / 1000);
     const payload: Record<string, unknown> = {

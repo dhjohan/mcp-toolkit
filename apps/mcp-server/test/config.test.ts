@@ -24,36 +24,36 @@ describe("loadConfig", () => {
   });
 
   it("refuses to start without KEYCLOAK_ISSUER", () => {
-    expect(() => loadConfig({ MCP_RESOURCE_URL: REQUIRED_ENV.MCP_RESOURCE_URL })).toThrow(
-      /KEYCLOAK_ISSUER/,
-    );
+    expect(() =>
+      loadConfig({ MCP_RESOURCE_URL: REQUIRED_ENV.MCP_RESOURCE_URL }),
+    ).toThrow(/KEYCLOAK_ISSUER/);
   });
 
   it("refuses to start without MCP_RESOURCE_URL", () => {
-    expect(() => loadConfig({ KEYCLOAK_ISSUER: REQUIRED_ENV.KEYCLOAK_ISSUER })).toThrow(
-      /MCP_RESOURCE_URL/,
-    );
+    expect(() =>
+      loadConfig({ KEYCLOAK_ISSUER: REQUIRED_ENV.KEYCLOAK_ISSUER }),
+    ).toThrow(/MCP_RESOURCE_URL/);
   });
 
   it("rejects non-URL issuer and resource values", () => {
-    expect(() => loadConfig({ ...REQUIRED_ENV, KEYCLOAK_ISSUER: "not-a-url" })).toThrow(
-      /KEYCLOAK_ISSUER/,
-    );
-    expect(() => loadConfig({ ...REQUIRED_ENV, MCP_RESOURCE_URL: "localhost:3000/mcp" })).toThrow(
-      /MCP_RESOURCE_URL/,
-    );
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, KEYCLOAK_ISSUER: "not-a-url" }),
+    ).toThrow(/KEYCLOAK_ISSUER/);
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, MCP_RESOURCE_URL: "localhost:3000/mcp" }),
+    ).toThrow(/MCP_RESOURCE_URL/);
   });
 
   it("rejects a blank tenant claim", () => {
-    expect(() => loadConfig({ ...REQUIRED_ENV, OAUTH_TENANT_CLAIM: "   " })).toThrow(
-      /OAUTH_TENANT_CLAIM/,
-    );
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, OAUTH_TENANT_CLAIM: "   " }),
+    ).toThrow(/OAUTH_TENANT_CLAIM/);
   });
 
   it("rejects a required scope containing whitespace", () => {
-    expect(() => loadConfig({ ...REQUIRED_ENV, OAUTH_REQUIRED_SCOPE: "mcp status" })).toThrow(
-      /OAUTH_REQUIRED_SCOPE/,
-    );
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, OAUTH_REQUIRED_SCOPE: "mcp status" }),
+    ).toThrow(/OAUTH_REQUIRED_SCOPE/);
   });
 
   it("strips trailing slashes from issuer and resource", () => {
@@ -80,6 +80,8 @@ describe("loadConfig", () => {
   });
 
   it("fails closed with a readable message instead of a raw schema dump", () => {
-    expect(() => loadConfig({})).toThrow(/Refusing to start with invalid configuration/);
+    expect(() => loadConfig({})).toThrow(
+      /Refusing to start with invalid configuration/,
+    );
   });
 });

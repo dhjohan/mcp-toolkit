@@ -7,7 +7,10 @@ import {
   postLegacyMcp,
   sendMcpRaw,
 } from "./helpers/mcp-http.js";
-import { startAuthenticatedTestServer, type AuthFixture } from "./helpers/auth-fixture.js";
+import {
+  startAuthenticatedTestServer,
+  type AuthFixture,
+} from "./helpers/auth-fixture.js";
 
 let fixture: AuthFixture;
 

@@ -51,21 +51,27 @@ describe("createTokenVerifier", () => {
     const verifier = createTokenVerifier(config);
     const token = await issuer.sign(undefined, { wrongKey: true });
 
-    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(OAuthError);
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
   });
 
   it("rejects a token issued by the wrong issuer", async () => {
     const verifier = createTokenVerifier(config);
     const token = await issuer.sign({ iss: "http://127.0.0.1:1/realms/other" });
 
-    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(OAuthError);
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
   });
 
   it("rejects a token whose audience is not this resource", async () => {
     const verifier = createTokenVerifier(config);
     const token = await issuer.sign({ aud: "http://localhost:3000/other" });
 
-    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(OAuthError);
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
   });
 
   it("rejects an expired token", async () => {
@@ -74,7 +80,9 @@ describe("createTokenVerifier", () => {
       exp: Math.floor(Date.now() / 1000) - 3600,
     });
 
-    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(OAuthError);
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
   });
 
   it("rejects a token without an expiry claim", async () => {
@@ -82,21 +90,27 @@ describe("createTokenVerifier", () => {
     // requiredClaims:["exp"] rejects tokens that omit exp.
     const token = await issuer.sign({ exp: undefined });
 
-    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(OAuthError);
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
   });
 
   it("rejects a token missing the tenant claim", async () => {
     const verifier = createTokenVerifier(config);
     const token = await issuer.sign({ tenant_id: undefined });
 
-    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(OAuthError);
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
   });
 
   it("rejects a token with a blank tenant claim", async () => {
     const verifier = createTokenVerifier(config);
     const token = await issuer.sign({ tenant_id: "" });
 
-    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(OAuthError);
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
   });
 
   it("returns no scopes when the token carries none", async () => {
@@ -110,7 +124,10 @@ describe("createTokenVerifier", () => {
 
   it("parses scopes from an scp array", async () => {
     const verifier = createTokenVerifier(config);
-    const token = await issuer.sign({ scope: undefined, scp: ["mcp:status", "other"] });
+    const token = await issuer.sign({
+      scope: undefined,
+      scp: ["mcp:status", "other"],
+    });
 
     const info = await verifier.verifyAccessToken(token);
 
@@ -121,7 +138,10 @@ describe("createTokenVerifier", () => {
   it("falls back to client_id then sub for the client identifier", async () => {
     const verifier = createTokenVerifier(config);
 
-    const withClientId = await issuer.sign({ azp: undefined, client_id: "client-from-id" });
+    const withClientId = await issuer.sign({
+      azp: undefined,
+      client_id: "client-from-id",
+    });
     const info = await verifier.verifyAccessToken(withClientId);
     expect(info.clientId).toBe("client-from-id");
 
@@ -138,7 +158,9 @@ describe("createTokenVerifier", () => {
     const verifier = createTokenVerifier(config);
     const token = await issuer.sign({ tenant_id: undefined });
 
-    const error = await verifier.verifyAccessToken(token).catch((caught: unknown) => caught);
+    const error = await verifier
+      .verifyAccessToken(token)
+      .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(OAuthError);
     expect(String((error as Error).message)).not.toContain(token);

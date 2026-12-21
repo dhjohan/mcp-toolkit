@@ -3,7 +3,6 @@ import {
   OAuthError,
   OAuthErrorCode,
   type AuthInfo,
-  type OAuthTokenVerifier,
 } from "@modelcontextprotocol/server";
 
 import type { AuthConfig } from "../config.js";
@@ -16,6 +15,16 @@ import type { AuthConfig } from "../config.js";
  * here so tools can read it from verified claims only, never from arguments.
  */
 export type VerifiedPrincipal = AuthInfo & { tenantId: string };
+
+/**
+ * Verifier that preserves the tenant-bearing principal. Assignable to the
+ * SDK's `OAuthTokenVerifier` (VerifiedPrincipal extends AuthInfo), while
+ * callers typed against this interface — e.g. the tests and future tools —
+ * keep access to `tenantId` without casts.
+ */
+export type VerifiedTokenVerifier = {
+  verifyAccessToken(token: string): Promise<VerifiedPrincipal>;
+};
 
 const CLOCK_TOLERANCE_SECONDS = 60;
 
@@ -50,7 +59,7 @@ function invalidToken(): OAuthError {
 }
 
 /**
- * Builds an {@link OAuthTokenVerifier} that validates Keycloak-issued access
+ * Builds a {@link VerifiedTokenVerifier} that validates Keycloak-issued access
  * tokens against the configured issuer, audience, and JWKS endpoint.
  *
  * Verification fails closed: any signature, issuer, audience, expiry, or
@@ -58,7 +67,7 @@ function invalidToken(): OAuthError {
  * middleware maps to a 401/403 challenge. No raw token or claim value is
  * ever embedded in an error.
  */
-export function createTokenVerifier(config: AuthConfig): OAuthTokenVerifier {
+export function createTokenVerifier(config: AuthConfig): VerifiedTokenVerifier {
   const jwks = createRemoteJWKSet(new URL(config.jwksUri));
 
   return {

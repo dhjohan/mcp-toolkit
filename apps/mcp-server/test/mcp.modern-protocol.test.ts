@@ -5,7 +5,10 @@ import {
   postModernMcp,
   UNSUPPORTED_MODERN_PROTOCOL_VERSION,
 } from "./helpers/mcp-http.js";
-import { startAuthenticatedTestServer, type AuthFixture } from "./helpers/auth-fixture.js";
+import {
+  startAuthenticatedTestServer,
+  type AuthFixture,
+} from "./helpers/auth-fixture.js";
 
 let fixture: AuthFixture;
 

@@ -28,9 +28,11 @@ export type AuthFixture = {
  * default access token. This is the standard fixture for tests that exercise
  * authenticated MCP behavior.
  */
-export async function startAuthenticatedTestServer(options: {
-  responseMode?: "json" | "sse";
-} = {}): Promise<AuthFixture> {
+export async function startAuthenticatedTestServer(
+  options: {
+    responseMode?: "json" | "sse";
+  } = {},
+): Promise<AuthFixture> {
   const issuer = await startTestIssuer();
   const server = await startTestServer({
     responseMode: options.responseMode,

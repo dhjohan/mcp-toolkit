@@ -6,7 +6,10 @@ import {
   parseSseEvents,
   postModernMcp,
 } from "./helpers/mcp-http.js";
-import { startAuthenticatedTestServer, type AuthFixture } from "./helpers/auth-fixture.js";
+import {
+  startAuthenticatedTestServer,
+  type AuthFixture,
+} from "./helpers/auth-fixture.js";
 
 describe("MCP response modes", () => {
   describe("json mode", () => {
@@ -23,7 +26,12 @@ describe("MCP response modes", () => {
     it("responds with a single application/json JSON-RPC payload", async () => {
       const { response, body } = await postModernMcp<{
         supportedVersions: string[];
-      }>(fixture.server.baseUrl, "server/discover", {}, { token: fixture.token });
+      }>(
+        fixture.server.baseUrl,
+        "server/discover",
+        {},
+        { token: fixture.token },
+      );
 
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain(

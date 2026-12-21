@@ -32,7 +32,10 @@ const configSchema = z.object({
     .string()
     .trim()
     .min(1, "OAUTH_REQUIRED_SCOPE must not be empty")
-    .refine((value) => !/\s/.test(value), "OAUTH_REQUIRED_SCOPE must be a single scope")
+    .refine(
+      (value) => !/\s/.test(value),
+      "OAUTH_REQUIRED_SCOPE must be a single scope",
+    )
     .default("mcp:status"),
 });
 
@@ -85,7 +88,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     responseMode: parsed.MCP_RESPONSE_MODE,
     auth: {
       issuer,
-      jwksUri: parsed.OAUTH_JWKS_URI ?? `${issuer}/protocol/openid-connect/certs`,
+      jwksUri:
+        parsed.OAUTH_JWKS_URI ?? `${issuer}/protocol/openid-connect/certs`,
       resourceUrl: parsed.MCP_RESOURCE_URL,
       tenantClaim: parsed.OAUTH_TENANT_CLAIM,
       requiredScope: parsed.OAUTH_REQUIRED_SCOPE,
