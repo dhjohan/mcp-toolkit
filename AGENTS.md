@@ -4,7 +4,7 @@ Single source of truth for agent and human contributors. Keep changes to this fi
 
 ## Current repository state
 
-The repository contains a pnpm workspace and a minimal `apps/mcp-server` walking skeleton. It exposes an unauthenticated localhost-only MCP endpoint with one read-only tool. Do not add production-facing behavior or claim runtime security before the OAuth resource-server step lands.
+The repository contains a pnpm workspace and `apps/mcp-server`: a stateless modern MCP server behind an OAuth 2.1 resource-server wall (Keycloak-verified bearer tokens, tenant-claim enforcement, scope-filtered tool registration), exposing one read-only tool on localhost only. Steps 1–3 (walking skeleton, protocol hardening, auth wall) are merged to `main`; Steps 4–8 (business tools, guardrails, HITL writes, audit) are unimplemented. Do not widen the loopback binding or claim production readiness until a separately reviewed change lands. See `docs/PLAN.md` for sequencing, `ARCHITECTURE.md` for design invariants, `HANDOFF.md` for progress.
 
 ## Commands
 

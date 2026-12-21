@@ -33,8 +33,11 @@ test("required public-repository governance files exist", () => {
     ".gitleaks.toml",
     ".pre-commit-config.yaml",
     "AGENTS.md",
+    "ARCHITECTURE.md",
+    "HANDOFF.md",
     "LICENSE",
     "SECURITY.md",
+    "docs/PLAN.md",
   ];
 
   for (const file of required) {

@@ -4,14 +4,34 @@ This document describes the wire behavior of the `apps/mcp-server` MCP endpoint.
 It is the contract the contract tests in `apps/mcp-server/test/` enforce. If you
 change server behavior, update this document and the tests in the same change.
 
-**Security status:** the endpoint is unauthenticated and binds only to
-`127.0.0.1`. It is not a security boundary and must not be exposed beyond
-loopback. Authentication and authorization are planned follow-up milestones.
+**Security status:** the endpoint requires a verified Keycloak-issued bearer
+token (OAuth 2.1 resource server) and binds only to `127.0.0.1`. A missing,
+invalid, expired, or wrong-audience token is rejected with `401` and a
+`WWW-Authenticate: Bearer` challenge before any MCP dispatch. Tool visibility
+and invocation are gated on a required scope. It is not yet a complete
+authorization boundary — there is no tenant-scoped data access and only one
+read-only tool — and it must not be exposed beyond loopback.
 
 ## Endpoint
 
 `POST /mcp` is the only MCP endpoint. `GET /healthz` is a plain HTTP health
 check and carries no MCP semantics.
+
+The endpoint also serves **RFC 9728 Protected Resource Metadata** at a
+path-aware well-known location derived from `MCP_RESOURCE_URL` (for the
+default `http://localhost:3000/mcp`, `GET /.well-known/oauth-protected-resource/mcp`).
+It is public, returns `resource`, `authorization_servers`, `scopes_supported`,
+and `resource_name`, and advertises the authorization server a client should
+use. Clients that receive a `401` on `/mcp` discover the authorization server
+from this document.
+
+All `/mcp` requests require an `Authorization: Bearer <jwt>` header. The token
+is verified against the configured issuer and JWKS (default: the realm's
+`protocol/openid-connect/certs`); the audience must equal `MCP_RESOURCE_URL`;
+RS256/ES256; `exp` required; 60-second clock tolerance. The tenant claim
+(default `tenant_id`) must be a non-empty string. Any failure returns `401`
+with a `WWW-Authenticate: Bearer` challenge whose `resource_metadata`
+parameter points at the protected-resource metadata document.
 
 ## Supported protocol revisions
 
@@ -72,24 +92,26 @@ Missing or disagreeing values are rejected before dispatch (see error table).
 
 The SDK owns these failures; the server does not remap them. Codes below are
 observed wire behavior of the pinned SDK (`@modelcontextprotocol/server`) and
-are enforced by the contract tests.
+are enforced by the contract tests. Authentication failures are produced by the
+bearer middleware before the SDK sees the request and are not JSON-RPC errors.
 
-| Scenario                                              | HTTP | JSON-RPC code | Notes                                                                         |
-| ----------------------------------------------------- | ---- | ------------- | ----------------------------------------------------------------------------- |
-| Body is not valid JSON                                | 400  | `-32700`      | Parse error; no internals disclosed                                           |
-| Missing `_meta` envelope / missing envelope keys      | 400  | `-32602`      | Message names the missing envelope keys                                       |
-| `MCP-Protocol-Version` header disagrees with envelope | 400  | `-32020`      | Header/body cross-check failure                                               |
-| `Mcp-Method` header disagrees with body method        | 400  | `-32020`      | Header/body cross-check failure                                               |
-| `Mcp-Name` header missing where required              | 400  | `-32020`      | Required for `tools/call` and peers                                           |
-| `Mcp-Name` header disagrees with body                 | 400  | `-32020`      | Header/body cross-check failure                                               |
-| Unsupported modern revision (e.g. `2027-01-01`)       | 400  | `-32022`      | Error `data` carries `supported` and `requested`                              |
-| Unknown method                                        | 404  | `-32601`      | No method-specific dispatch                                                   |
-| Invalid tool arguments (`get_server_status`)          | 200  | none          | In-band tool result with `isError: true`                                      |
-| Unknown tool name                                     | 200  | `-32602`      | In-band error; message names the tool                                         |
-| Legacy `initialize` with unrecognized version         | 200  | none          | Negotiated down to the newest legacy revision the SDK supports (`2025-11-25`) |
-| Legacy `GET` / `DELETE /mcp`                          | 405  | `-32000`      | No 2025-era session operations; `allow: POST`                                 |
-| Legacy request without dual `Accept` header           | 406  | `-32000`      | Legacy requires `application/json, text/event-stream`                         |
-| Any other internal failure                            | 500  | `-32603`      | No internals disclosed                                                        |
+| Scenario                                              | HTTP | JSON-RPC code      | Notes                                                                                 |
+| ----------------------------------------------------- | ---- | ------------------ | ------------------------------------------------------------------------------------- |
+| Missing/invalid/expired/wrong-audience bearer token   | 401  | n/a (not JSON-RPC) | `WWW-Authenticate: Bearer` challenge with `resource_metadata`; no internals disclosed |
+| Body is not valid JSON                                | 400  | `-32700`           | Parse error; no internals disclosed                                                   |
+| Missing `_meta` envelope / missing envelope keys      | 400  | `-32602`           | Message names the missing envelope keys                                               |
+| `MCP-Protocol-Version` header disagrees with envelope | 400  | `-32020`           | Header/body cross-check failure                                                       |
+| `Mcp-Method` header disagrees with body method        | 400  | `-32020`           | Header/body cross-check failure                                                       |
+| `Mcp-Name` header missing where required              | 400  | `-32020`           | Required for `tools/call` and peers                                                   |
+| `Mcp-Name` header disagrees with body                 | 400  | `-32020`           | Header/body cross-check failure                                                       |
+| Unsupported modern revision (e.g. `2027-01-01`)       | 400  | `-32022`           | Error `data` carries `supported` and `requested`                                      |
+| Unknown method                                        | 404  | `-32601`           | No method-specific dispatch                                                           |
+| Invalid tool arguments (`get_server_status`)          | 200  | none               | In-band tool result with `isError: true`                                              |
+| Unknown tool name                                     | 200  | `-32602`           | In-band error; message names the tool                                                 |
+| Legacy `initialize` with unrecognized version         | 200  | none               | Negotiated down to the newest legacy revision the SDK supports (`2025-11-25`)         |
+| Legacy `GET` / `DELETE /mcp`                          | 405  | `-32000`           | No 2025-era session operations; `allow: POST`                                         |
+| Legacy request without dual `Accept` header           | 406  | `-32000`           | Legacy requires `application/json, text/event-stream`                                 |
+| Any other internal failure                            | 500  | `-32603`           | No internals disclosed                                                                |
 
 Never emitted: stack traces, absolute paths, environment values, or secrets.
 Tool-level failures are in-band results, not transport errors.
@@ -119,11 +141,12 @@ the HTTP status and JSON-RPC code are the stable contract.
 
 ## Not supported (by design)
 
-- Authentication or authorization of any kind
+- Tenant-scoped data access and mutating tools (Steps 4–6)
 - HTTP SSE server-initiated streams (`GET /mcp`) beyond the `405` answer
 - Deprecated HTTP+SSE transport
 - `Mcp-Session-Id` session management
-- Any mutation, approval, or tenant-aware behavior
+- Any mutation or approval behavior
+- Multi-issuer federation, refresh-token handling, or token issuance — this server is a resource server only
 
 ## Test coverage
 
@@ -131,9 +154,11 @@ The contract above is enforced by tests under `apps/mcp-server/test/`:
 
 | File                          | Covers                                                                                |
 | ----------------------------- | ------------------------------------------------------------------------------------- |
-| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch                           |
+| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch, bearer-auth enforcement  |
 | `mcp.modern-protocol.test.ts` | Discovery, version negotiation, header/body consistency, tool validation, concurrency |
 | `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs             |
 | `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                           |
+| `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, scope parsing  |
+| `config.test.ts`              | Fail-closed configuration validation                                                  |
 
-Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.
+All `/mcp` tests build authenticated requests through `test/helpers/auth-fixture.ts` and `test/helpers/oidc.ts`; an unauthenticated request must never reach MCP dispatch. Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.
