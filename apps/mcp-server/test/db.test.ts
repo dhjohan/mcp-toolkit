@@ -100,7 +100,7 @@ describe("list_projects registration gating", () => {
   });
 });
 
-describeWithDocker("Step 4 database integration", () => {
+describeWithDocker("PostgreSQL integration", () => {
   let postgres: PostgresFixture;
 
   // Cold CI runners must pull the Postgres image and wait for readiness, so
@@ -447,13 +447,24 @@ describeWithDocker("Step 4 database integration", () => {
         ),
       ).rejects.toThrow(/execution_receipts_proposal_unique|duplicate key/);
 
-      // A receipt pinned to another tenant cannot reference the proposal.
+      // A receipt pinned to another tenant cannot reference a proposal. Use a
+      // fresh proposal: one that already has a receipt would fail the unique
+      // constraint before the composite FK is checked.
+      const unreceipted = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, nonce, expires_at)
+         VALUES (gen_random_uuid(), $1, 'user-a', 'client-a', 'demo_tool',
+                 $2, '{}'::jsonb, 'nonce-receipt-cross', now() + interval '5 minutes')
+         RETURNING id`,
+        [postgres.tenantA, hash],
+      );
       await expect(
         admin.query(
           `INSERT INTO execution_receipts
              (proposal_id, tenant_id, canonical_args_hash, executed_by)
            VALUES ($1, $2, $3, 'user-a')`,
-          [proposalId, postgres.tenantB, hash],
+          [unreceipted.rows[0]?.id, postgres.tenantB, hash],
         ),
       ).rejects.toThrow(/execution_receipts_proposal_tenant_fk|foreign key/);
 
