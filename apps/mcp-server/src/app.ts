@@ -13,6 +13,12 @@ import { createAuditSink, type AuditSink } from "./audit/audit.js";
 import { createTokenVerifier } from "./auth/verifier.js";
 import type { AppConfig } from "./config.js";
 import { createPool } from "./db/pool.js";
+import type { RateLimiter } from "./ratelimit/limiter.js";
+import { createRateLimitGate } from "./ratelimit/gate.js";
+import {
+  createRedisRateLimiter,
+  type RateLimiterBackend,
+} from "./ratelimit/redis.js";
 import { buildServer } from "./server.js";
 
 function clientErrorStatus(error: unknown): number | undefined {
@@ -32,9 +38,13 @@ export type App = {
   close: () => Promise<void>;
 };
 
-/** Construction-time overrides. Only used by tests to capture audit events. */
+/**
+ * Construction-time overrides. Used by tests to capture audit events and to
+ * inject a rate limiter backed by an in-memory store.
+ */
 export type AppOptions = {
   auditSink?: AuditSink;
+  rateLimiter?: RateLimiter;
 };
 
 export function createApp(config: AppConfig, options: AppOptions = {}): App {
@@ -49,6 +59,14 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
   // are not registered (fail closed).
   const pool = config.databaseUrl ? createPool(config.databaseUrl) : undefined;
   const auditSink = options.auditSink ?? createAuditSink();
+
+  // Rate limiting is enforced only when VALKEY_URL is configured (or a test
+  // injects a limiter). A test-provided limiter wins and is not owned here.
+  const rateLimiterBackend: RateLimiterBackend | undefined =
+    options.rateLimiter === undefined && config.rateLimit
+      ? createRedisRateLimiter(config.rateLimit)
+      : undefined;
+  const rateLimiter = options.rateLimiter ?? rateLimiterBackend?.limiter;
 
   const handler = createMcpHandler(
     (ctx) =>
@@ -95,6 +113,11 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
       resourceMetadataUrl: metadataUrl,
     }),
   );
+
+  // Rate limiting (Step 5b): consumes one token per authenticated POST. Runs
+  // after the bearer wall so the bucket key is built from verified claims
+  // only; an undefined limiter (VALKEY_URL unset) disables the gate.
+  app.use("/mcp", createRateLimitGate({ limiter: rateLimiter, auditSink }));
 
   app.all("/mcp", (request, response) => {
     void handleMcp(request, response, request.body);
@@ -147,6 +170,9 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
     close: async () => {
       if (pool) {
         await pool.end();
+      }
+      if (rateLimiterBackend) {
+        await rateLimiterBackend.close();
       }
     },
   };

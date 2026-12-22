@@ -85,3 +85,80 @@ describe("loadConfig", () => {
     );
   });
 });
+
+describe("rate limit configuration", () => {
+  it("leaves rate limiting off when VALKEY_URL is absent", () => {
+    const config = loadConfig({ ...REQUIRED_ENV });
+
+    expect(config.rateLimit).toBeUndefined();
+  });
+
+  it("applies the default budget when only VALKEY_URL is set", () => {
+    const config = loadConfig({
+      ...REQUIRED_ENV,
+      VALKEY_URL: "valkey://localhost:6379",
+    });
+
+    expect(config.rateLimit).toEqual({
+      url: "valkey://localhost:6379",
+      capacity: 60,
+      windowMs: 60_000,
+    });
+  });
+
+  it("honors explicit budget overrides", () => {
+    const config = loadConfig({
+      ...REQUIRED_ENV,
+      VALKEY_URL: "redis://localhost:6379",
+      RATE_LIMIT_MAX: "120",
+      RATE_LIMIT_WINDOW_SECONDS: "30",
+    });
+
+    expect(config.rateLimit).toEqual({
+      url: "redis://localhost:6379",
+      capacity: 120,
+      windowMs: 30_000,
+    });
+  });
+
+  it("accepts rediss for TLS-terminated backends", () => {
+    const config = loadConfig({
+      ...REQUIRED_ENV,
+      VALKEY_URL: "rediss://localhost:6379",
+    });
+
+    expect(config.rateLimit?.url).toBe("rediss://localhost:6379");
+  });
+
+  it("rejects a VALKEY_URL with an unsupported scheme", () => {
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, VALKEY_URL: "http://localhost:6379" }),
+    ).toThrow(/VALKEY_URL/);
+  });
+
+  it("rejects a non-URL VALKEY_URL", () => {
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, VALKEY_URL: "localhost:6379" }),
+    ).toThrow(/VALKEY_URL/);
+  });
+
+  it("rejects a non-integer RATE_LIMIT_MAX", () => {
+    expect(() =>
+      loadConfig({
+        ...REQUIRED_ENV,
+        VALKEY_URL: "valkey://localhost:6379",
+        RATE_LIMIT_MAX: "60.5",
+      }),
+    ).toThrow(/RATE_LIMIT_MAX/);
+  });
+
+  it("rejects a zero or negative RATE_LIMIT_WINDOW_SECONDS", () => {
+    expect(() =>
+      loadConfig({
+        ...REQUIRED_ENV,
+        VALKEY_URL: "valkey://localhost:6379",
+        RATE_LIMIT_WINDOW_SECONDS: "0",
+      }),
+    ).toThrow(/RATE_LIMIT_WINDOW_SECONDS/);
+  });
+});

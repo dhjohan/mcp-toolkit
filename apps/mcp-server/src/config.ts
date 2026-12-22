@@ -46,6 +46,27 @@ const configSchema = z.object({
       "DATABASE_URL must use the postgres scheme",
     )
     .optional(),
+  VALKEY_URL: z
+    .string()
+    .url("VALKEY_URL must be a valid URL")
+    .refine(
+      (value) =>
+        value.startsWith("redis://") ||
+        value.startsWith("rediss://") ||
+        value.startsWith("valkey://"),
+      "VALKEY_URL must use a redis://, rediss://, or valkey:// scheme",
+    )
+    .optional(),
+  RATE_LIMIT_MAX: z
+    .string()
+    .regex(/^[1-9]\d*$/, "RATE_LIMIT_MAX must be a positive integer")
+    .transform(Number)
+    .optional(),
+  RATE_LIMIT_WINDOW_SECONDS: z
+    .string()
+    .regex(/^[1-9]\d*$/, "RATE_LIMIT_WINDOW_SECONDS must be a positive integer")
+    .transform(Number)
+    .optional(),
 });
 
 export type AuthConfig = {
@@ -61,6 +82,15 @@ export type AuthConfig = {
   requiredScope: string;
 };
 
+export type RateLimitConfig = {
+  /** Redis/Valkey connection URL for the rate-limit bucket. */
+  url: string;
+  /** Bucket capacity: the burst size, refilled across the window. */
+  capacity: number;
+  /** Time across which the bucket refills from empty to full. */
+  windowMs: number;
+};
+
 export type AppConfig = {
   host: "127.0.0.1";
   port: number;
@@ -73,6 +103,13 @@ export type AppConfig = {
    * run separately with a privileged connection.
    */
   databaseUrl?: string;
+  /**
+   * Rate-limit backend. Optional: when `VALKEY_URL` is absent, rate limiting is
+   * not enforced (development mode). When present, every authenticated POST
+   * consumes one token from the caller's bucket and the limiter fails closed
+   * if the backend is unreachable.
+   */
+  rateLimit?: RateLimitConfig;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -85,6 +122,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     OAUTH_TENANT_CLAIM: env.OAUTH_TENANT_CLAIM,
     OAUTH_REQUIRED_SCOPE: env.OAUTH_REQUIRED_SCOPE,
     DATABASE_URL: env.DATABASE_URL,
+    VALKEY_URL: env.VALKEY_URL,
+    RATE_LIMIT_MAX: env.RATE_LIMIT_MAX,
+    RATE_LIMIT_WINDOW_SECONDS: env.RATE_LIMIT_WINDOW_SECONDS,
   });
 
   if (!result.success) {
@@ -112,5 +152,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       requiredScope: parsed.OAUTH_REQUIRED_SCOPE,
     },
     databaseUrl: parsed.DATABASE_URL,
+    rateLimit: parsed.VALKEY_URL
+      ? {
+          url: parsed.VALKEY_URL,
+          capacity: parsed.RATE_LIMIT_MAX ?? 60,
+          windowMs: (parsed.RATE_LIMIT_WINDOW_SECONDS ?? 60) * 1000,
+        }
+      : undefined,
   };
 }

@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { createApp } from "../../src/app.js";
 import type { AuditSink } from "../../src/audit/audit.js";
 import type { AuthConfig } from "../../src/config.js";
+import type { RateLimiter } from "../../src/ratelimit/limiter.js";
 
 export const MODERN_PROTOCOL_VERSION = "2026-07-28";
 export const LEGACY_PROTOCOL_VERSION = "2025-11-25";
@@ -20,6 +21,7 @@ export async function startTestServer(config: {
   auth: AuthConfig;
   databaseUrl?: string;
   auditSink?: AuditSink;
+  rateLimiter?: RateLimiter;
 }): Promise<TestServer> {
   const { app, close } = createApp(
     {
@@ -29,7 +31,7 @@ export async function startTestServer(config: {
       auth: config.auth,
       databaseUrl: config.databaseUrl,
     },
-    { auditSink: config.auditSink },
+    { auditSink: config.auditSink, rateLimiter: config.rateLimiter },
   );
 
   const server = await new Promise<Server>((resolve, reject) => {

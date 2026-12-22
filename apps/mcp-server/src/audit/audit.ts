@@ -1,7 +1,13 @@
 import type { Writable } from "node:stream";
 
-/** Outcome of an audited tool invocation. */
-export type AuditOutcome = "ok" | "error";
+/**
+ * Outcome of an audited unit.
+ *
+ * `rate_limited` marks a request denied by the rate-limit gate (HTTP 429).
+ * For gate events the audited unit is the gate itself, so `tool` carries the
+ * `rate_limit` component name instead of a tool name.
+ */
+export type AuditOutcome = "ok" | "error" | "rate_limited";
 
 /**
  * A single audit record.
@@ -21,7 +27,10 @@ export type AuditEvent = {
   tenantId: string;
   /** Client identifier taken from the verified principal. */
   actor: string;
-  /** Tool name that was invoked. */
+  /**
+   * Tool name that was invoked, or the server component that answered the
+   * request (for example `rate_limit` for rate-limit gate decisions).
+   */
   tool: string;
   outcome: AuditOutcome;
 };

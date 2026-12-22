@@ -1,8 +1,9 @@
-# Local development PostgreSQL for MCP Guard (Step 4 read-only tools).
+# Local development PostgreSQL (Step 4 read-only tools) and Valkey (Step 5b
+# rate limiting) for MCP Guard.
 #
-# This is a throwaway local database with trust authentication and no
-# password. It is NOT for staging or production. Tests use Testcontainers
-# instead and do not require this file.
+# These are throwaway local services with no password. They are NOT for
+# staging or production. Tests use Testcontainers instead and do not require
+# this file.
 #
 #   docker compose up -d postgres
 #   npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server build
@@ -20,6 +21,16 @@ services:
       - "5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d mcp_guard"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
       interval: 2s
       timeout: 3s
       retries: 15
