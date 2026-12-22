@@ -65,7 +65,7 @@ transaction-local `app.tenant_id` pinning, keyset pagination, and the
 read-only `list_projects` tool registered only when `DATABASE_URL` is set
 (fail closed). Integration tests use Testcontainers and are Docker-gated.
 
-### Step 5 — Guardrails 🔶 (redaction + audit landed on `feat/step-5-guardrails`; rate limiter deferred)
+### Step 5 — Guardrails 🔶 (redaction + audit + correlation IDs merged via PR #8, `9b7fb2f`; hardening + 5b pending)
 
 Redactor (secrets, PII), entropy handling, audit sink, fail-closed behavior.
 
@@ -89,8 +89,9 @@ Remaining in Step 5 (before 5b closes): zero-width/bidi Unicode stripping and
 `<untrusted_data>` framing for free-text DB fields (indirect prompt-injection
 mitigation), on top of the existing conservative pattern set.
 
-Deferred to **Step 5b**: the Valkey-backed rate limiter (needs new
-infrastructure/dependency; kept as its own slice per the small-PR rule).
+**Step 5b (in progress on `feat/step-5b-rate-limit`)**: the Valkey-backed rate
+limiter (needs new infrastructure/dependency; kept as its own slice per the
+small-PR rule).
 Design: atomic Lua token bucket, keyed `rl:{tenantId}:{userId}:{tier}` from the
 verified principal (never from client headers alone); `429` + `Retry-After` on
 exceed; `RATE_LIMITED` audit events. New dependencies must clear the
