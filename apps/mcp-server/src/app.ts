@@ -1,8 +1,15 @@
 import type { NextFunction, Request, Response } from "express";
-import { createMcpExpressApp } from "@modelcontextprotocol/express";
+import {
+  createMcpExpressApp,
+  requireBearerAuth,
+} from "@modelcontextprotocol/express";
 import { toNodeHandler } from "@modelcontextprotocol/node";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import {
+  createMcpHandler,
+  getOAuthProtectedResourceMetadataUrl,
+} from "@modelcontextprotocol/server";
 
+import { createTokenVerifier } from "./auth/verifier.js";
 import type { AppConfig } from "./config.js";
 import { buildServer } from "./server.js";
 
@@ -19,17 +26,52 @@ function clientErrorStatus(error: unknown): number | undefined {
 
 export function createApp(config: AppConfig) {
   const app = createMcpExpressApp();
-  const handler = createMcpHandler(() => buildServer(), {
-    responseMode: config.responseMode,
-    // Serve 2025-era requests statelessly, one fresh instance per request.
-    // No session IDs are minted and legacy GET/DELETE are answered with 405.
-    legacy: "stateless",
-  });
+  const verifier = createTokenVerifier(config.auth);
+  const resourceUrl = new URL(config.auth.resourceUrl);
+  const metadataUrl = getOAuthProtectedResourceMetadataUrl(resourceUrl);
+  const metadataPath = new URL(metadataUrl).pathname;
+
+  const handler = createMcpHandler(
+    (ctx) => buildServer(ctx.authInfo, config.auth.requiredScope),
+    {
+      responseMode: config.responseMode,
+      // Serve 2025-era requests statelessly, one fresh instance per request.
+      // No session IDs are minted and legacy GET/DELETE are answered with 405.
+      legacy: "stateless",
+    },
+  );
   const handleMcp = toNodeHandler(handler);
 
+  // Unauthenticated operational health check. It carries no MCP semantics and
+  // exposes nothing beyond a fixed "ok".
   app.get("/healthz", (_request, response) => {
     response.status(200).json({ status: "ok" });
   });
+
+  // RFC 9728 Protected Resource Metadata. Public so clients can discover the
+  // authorization server from a 401 challenge. Built directly from config
+  // rather than through the SDK metadata router, which requires a full
+  // RFC 8414 authorization-server document this resource server does not host.
+  app.get(metadataPath, (_request, response) => {
+    response.status(200).json({
+      resource: config.auth.resourceUrl,
+      authorization_servers: [config.auth.issuer],
+      scopes_supported: [config.auth.requiredScope],
+      resource_name: "MCP Guard",
+    });
+  });
+
+  // OAuth 2.1 resource-server enforcement on the MCP endpoint. A missing,
+  // invalid, expired, or wrong-audience token is rejected here, before any
+  // MCP request is dispatched.
+  app.use(
+    "/mcp",
+    requireBearerAuth({
+      verifier,
+      expectedResource: resourceUrl,
+      resourceMetadataUrl: metadataUrl,
+    }),
+  );
 
   app.all("/mcp", (request, response) => {
     void handleMcp(request, response, request.body);

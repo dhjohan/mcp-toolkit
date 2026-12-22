@@ -1,24 +1,24 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { postModernMcp } from "./helpers/mcp-http.js";
 import {
-  postModernMcp,
-  startTestServer,
-  type TestServer,
-} from "./helpers/mcp-http.js";
+  startAuthenticatedTestServer,
+  type AuthFixture,
+} from "./helpers/auth-fixture.js";
 
-let server: TestServer;
+let fixture: AuthFixture;
 
 beforeAll(async () => {
-  server = await startTestServer({ responseMode: "json" });
+  fixture = await startAuthenticatedTestServer({ responseMode: "json" });
 });
 
 afterAll(async () => {
-  await server.close();
+  await fixture.close();
 });
 
 describe("MCP walking skeleton", () => {
-  it("reports health without exposing runtime details", async () => {
-    const response = await fetch(`${server.baseUrl}/healthz`);
+  it("reports health without requiring authentication", async () => {
+    const response = await fetch(`${fixture.server.baseUrl}/healthz`);
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ status: "ok" });
@@ -27,7 +27,7 @@ describe("MCP walking skeleton", () => {
   it("discovers the server and supported versions", async () => {
     const { response, body } = await postModernMcp<{
       supportedVersions: string[];
-    }>(server.baseUrl, "server/discover", {});
+    }>(fixture.server.baseUrl, "server/discover", {}, { token: fixture.token });
 
     expect(response.status).toBe(200);
     expect(body.error).toBeUndefined();
@@ -37,7 +37,7 @@ describe("MCP walking skeleton", () => {
   it("lists the read-only status tool", async () => {
     const { response, body } = await postModernMcp<{
       tools: Array<{ name: string }>;
-    }>(server.baseUrl, "tools/list", {});
+    }>(fixture.server.baseUrl, "tools/list", {}, { token: fixture.token });
 
     expect(response.status).toBe(200);
     expect(body.result?.tools).toEqual(
@@ -54,10 +54,15 @@ describe("MCP walking skeleton", () => {
         service: string;
         protocol: string;
       };
-    }>(server.baseUrl, "tools/call", {
-      name: "get_server_status",
-      arguments: {},
-    });
+    }>(
+      fixture.server.baseUrl,
+      "tools/call",
+      {
+        name: "get_server_status",
+        arguments: {},
+      },
+      { token: fixture.token },
+    );
 
     expect(response.status).toBe(200);
     expect(body.error).toBeUndefined();
@@ -69,11 +74,12 @@ describe("MCP walking skeleton", () => {
   });
 
   it("rejects a malformed JSON body with a bounded error, not internals", async () => {
-    const response = await fetch(`${server.baseUrl}/mcp`, {
+    const response = await fetch(`${fixture.server.baseUrl}/mcp`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         accept: "application/json",
+        authorization: `Bearer ${fixture.token}`,
       },
       body: "{ not valid json",
     });
@@ -87,10 +93,10 @@ describe("MCP walking skeleton", () => {
 
   it("rejects a modern request without required _meta fields", async () => {
     const { response, body } = await postModernMcp(
-      server.baseUrl,
+      fixture.server.baseUrl,
       "tools/list",
       {},
-      { includeMeta: false },
+      { includeMeta: false, token: fixture.token },
     );
 
     expect(response.status).toBe(400);
@@ -99,10 +105,10 @@ describe("MCP walking skeleton", () => {
 
   it("rejects a request whose method header does not match its body", async () => {
     const { response, body } = await postModernMcp(
-      server.baseUrl,
+      fixture.server.baseUrl,
       "server/discover",
       {},
-      { methodHeader: "tools/list" },
+      { methodHeader: "tools/list", token: fixture.token },
     );
 
     expect(response.status).toBe(400);
