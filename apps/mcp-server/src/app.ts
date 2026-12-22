@@ -9,6 +9,7 @@ import {
   getOAuthProtectedResourceMetadataUrl,
 } from "@modelcontextprotocol/server";
 
+import { createAuditSink, type AuditSink } from "./audit/audit.js";
 import { createTokenVerifier } from "./auth/verifier.js";
 import type { AppConfig } from "./config.js";
 import { createPool } from "./db/pool.js";
@@ -31,7 +32,12 @@ export type App = {
   close: () => Promise<void>;
 };
 
-export function createApp(config: AppConfig): App {
+/** Construction-time overrides. Only used by tests to capture audit events. */
+export type AppOptions = {
+  auditSink?: AuditSink;
+};
+
+export function createApp(config: AppConfig, options: AppOptions = {}): App {
   const app = createMcpExpressApp();
   const verifier = createTokenVerifier(config.auth);
   const resourceUrl = new URL(config.auth.resourceUrl);
@@ -42,11 +48,13 @@ export function createApp(config: AppConfig): App {
   // When DATABASE_URL is unset it stays undefined and database-backed tools
   // are not registered (fail closed).
   const pool = config.databaseUrl ? createPool(config.databaseUrl) : undefined;
+  const auditSink = options.auditSink ?? createAuditSink();
 
   const handler = createMcpHandler(
     (ctx) =>
       buildServer(ctx.authInfo, config.auth.requiredScope, {
         pool,
+        auditSink,
       }),
     {
       responseMode: config.responseMode,

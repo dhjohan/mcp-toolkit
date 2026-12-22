@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { createApp } from "../../src/app.js";
+import type { AuditSink } from "../../src/audit/audit.js";
 import type { AuthConfig } from "../../src/config.js";
 
 export const MODERN_PROTOCOL_VERSION = "2026-07-28";
@@ -18,14 +19,18 @@ export async function startTestServer(config: {
   responseMode?: "json" | "sse";
   auth: AuthConfig;
   databaseUrl?: string;
+  auditSink?: AuditSink;
 }): Promise<TestServer> {
-  const { app, close } = createApp({
-    host: "127.0.0.1",
-    port: 0,
-    responseMode: config.responseMode ?? "json",
-    auth: config.auth,
-    databaseUrl: config.databaseUrl,
-  });
+  const { app, close } = createApp(
+    {
+      host: "127.0.0.1",
+      port: 0,
+      responseMode: config.responseMode ?? "json",
+      auth: config.auth,
+      databaseUrl: config.databaseUrl,
+    },
+    { auditSink: config.auditSink },
+  );
 
   const server = await new Promise<Server>((resolve, reject) => {
     const listener = app.listen(0, "127.0.0.1", () => {
