@@ -30,6 +30,12 @@ export async function startTestServer(config: {
       responseMode: config.responseMode ?? "json",
       auth: config.auth,
       databaseUrl: config.databaseUrl,
+      // Deterministic test-only key so minted requestState verifies across
+      // app instances within a test; never used outside tests.
+      approval: {
+        hmacSecret: "test-approval-hmac-secret-0123456789abcdef",
+        ttlSeconds: 300,
+      },
     },
     { auditSink: config.auditSink, rateLimiter: config.rateLimiter },
   );

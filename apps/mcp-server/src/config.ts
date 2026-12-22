@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import { z } from "zod";
 
 const httpUrl = (name: string) =>
@@ -67,6 +69,16 @@ const configSchema = z.object({
     .regex(/^[1-9]\d*$/, "RATE_LIMIT_WINDOW_SECONDS must be a positive integer")
     .transform(Number)
     .optional(),
+  APPROVAL_HMAC_SECRET: z
+    .string()
+    .min(32, "APPROVAL_HMAC_SECRET must be at least 32 characters")
+    .optional(),
+  APPROVAL_TTL_SECONDS: z
+    .string()
+    .regex(/^[1-9]\d*$/, "APPROVAL_TTL_SECONDS must be a positive integer")
+    .transform(Number)
+    .optional(),
+  APPROVAL_BASE_URL: httpUrl("APPROVAL_BASE_URL").optional(),
 });
 
 export type AuthConfig = {
@@ -91,6 +103,19 @@ export type RateLimitConfig = {
   windowMs: number;
 };
 
+export type ApprovalConfig = {
+  /**
+   * HMAC key protecting the MRTR `requestState`. When unset a per-process
+   * random key is used, which is only valid for single-process deployments
+   * (a restarted process rejects in-flight approval rounds).
+   */
+  hmacSecret: string;
+  /** How long a minted `requestState` stays valid, in seconds. */
+  ttlSeconds: number;
+  /** Public base URL of the approval endpoint, if not derived from the resource URL. */
+  baseUrl?: string;
+};
+
 export type AppConfig = {
   host: "127.0.0.1";
   port: number;
@@ -110,6 +135,8 @@ export type AppConfig = {
    * if the backend is unreachable.
    */
   rateLimit?: RateLimitConfig;
+  /** Approval round-trip settings (Step 6). */
+  approval: ApprovalConfig;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -125,6 +152,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     VALKEY_URL: env.VALKEY_URL,
     RATE_LIMIT_MAX: env.RATE_LIMIT_MAX,
     RATE_LIMIT_WINDOW_SECONDS: env.RATE_LIMIT_WINDOW_SECONDS,
+    APPROVAL_HMAC_SECRET: env.APPROVAL_HMAC_SECRET,
+    APPROVAL_TTL_SECONDS: env.APPROVAL_TTL_SECONDS,
+    APPROVAL_BASE_URL: env.APPROVAL_BASE_URL,
   });
 
   if (!result.success) {
@@ -159,5 +189,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
           windowMs: (parsed.RATE_LIMIT_WINDOW_SECONDS ?? 60) * 1000,
         }
       : undefined,
+    approval: {
+      // A per-process random key is safe for a single-process demo; a
+      // multi-process deployment must configure a shared secret.
+      hmacSecret:
+        parsed.APPROVAL_HMAC_SECRET ?? randomBytes(32).toString("hex"),
+      ttlSeconds: parsed.APPROVAL_TTL_SECONDS ?? 300,
+      baseUrl: parsed.APPROVAL_BASE_URL,
+    },
   };
 }

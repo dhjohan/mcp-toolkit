@@ -9,6 +9,8 @@ import {
   getOAuthProtectedResourceMetadataUrl,
 } from "@modelcontextprotocol/server";
 
+import { createApprovalRouter } from "./approval/routes.js";
+import { createApprovalStateCodec } from "./approval/state.js";
 import { createAuditSink, type AuditSink } from "./audit/audit.js";
 import { createScopeGate } from "./auth/scope-gate.js";
 import { supportedScopes, toolScopes } from "./auth/scopes.js";
@@ -70,11 +72,24 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
       : undefined;
   const rateLimiter = options.rateLimiter ?? rateLimiterBackend?.limiter;
 
+  // One requestState codec per app: the tool mints with it and the McpServer
+  // seam verifies echoed state with it, so both must share the same key.
+  const approvalCodec = createApprovalStateCodec({
+    secret: config.approval.hmacSecret,
+    ttlSeconds: config.approval.ttlSeconds,
+  });
+  const approvalBaseUrl =
+    config.approval.baseUrl ??
+    new URL("/approve/", config.auth.resourceUrl).toString();
+
   const handler = createMcpHandler(
     (ctx) =>
       buildServer(ctx.authInfo, config.auth.requiredScope, {
         pool,
         auditSink,
+        approvalCodec,
+        approvalBaseUrl,
+        era: ctx.era,
       }),
     {
       responseMode: config.responseMode,
@@ -135,6 +150,28 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
   app.all("/mcp", (request, response) => {
     void handleMcp(request, response, request.body);
   });
+
+  // Approval endpoint (Step 6). Requires the same bearer wall as /mcp and a
+  // database; without DATABASE_URL the route is not mounted at all.
+  if (pool) {
+    app.use(
+      "/approve",
+      requireBearerAuth({
+        verifier,
+        expectedResource: resourceUrl,
+        resourceMetadataUrl: metadataUrl,
+      }),
+    );
+    app.use(
+      "/approve",
+      createApprovalRouter({
+        pool,
+        auditSink,
+        resourceMetadataUrl: metadataUrl,
+        allowedOrigin: resourceUrl.origin,
+      }),
+    );
+  }
 
   // Malformed request bodies (e.g. invalid JSON rejected by the body parser)
   // surface here. Answer with a JSON-RPC parse error and never leak

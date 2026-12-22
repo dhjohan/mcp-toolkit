@@ -59,18 +59,31 @@ export function createScopeGate(options: ScopeGateOptions): RequestHandler {
       return;
     }
 
-    response.set(
-      "WWW-Authenticate",
-      [
-        "Bearer",
-        'error="insufficient_scope"',
-        `scope="${requiredScope}"`,
-        `resource_metadata="${options.resourceMetadataUrl}"`,
-      ].join(" "),
-    );
-    response.status(403).json({
-      error: "insufficient_scope",
-      error_description: `The ${requiredScope} scope is required to call this tool`,
-    });
+    sendInsufficientScope(response, requiredScope, options.resourceMetadataUrl);
   };
+}
+
+/**
+ * RFC 6750 §3.1 refusal for a valid token that lacks a required scope: the
+ * OAuth error JSON body plus the `WWW-Authenticate` challenge the SDK uses for
+ * its own scope failures. Shared by the tool gate and the approval endpoint.
+ */
+export function sendInsufficientScope(
+  response: Response,
+  requiredScope: string,
+  resourceMetadataUrl: string,
+): void {
+  response.set(
+    "WWW-Authenticate",
+    [
+      "Bearer",
+      'error="insufficient_scope"',
+      `scope="${requiredScope}"`,
+      `resource_metadata="${resourceMetadataUrl}"`,
+    ].join(" "),
+  );
+  response.status(403).json({
+    error: "insufficient_scope",
+    error_description: `The ${requiredScope} scope is required`,
+  });
 }

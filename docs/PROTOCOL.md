@@ -189,7 +189,7 @@ The protected-resource metadata advertises every scope this server understands:
 | ---------------------------------------------------- | ------------------------------------------------------------ |
 | `mcp:read` (configurable via `OAUTH_REQUIRED_SCOPE`) | Read-only tools (`get_server_status`, `list_projects`)       |
 | `mcp:write`                                          | The write path (`update_project_status`: preview + proposal) |
-| `mcp:approve`                                        | Deciding on approval proposals (Step 6)                      |
+| `mcp:approve`                                        | The approval endpoint (`/approve/:proposalId`)               |
 | `mcp:audit`                                          | Reading the audit trail and console (Step 7)                 |
 
 Tools are filtered out of `tools/list` when the token lacks their scope, and an
@@ -201,13 +201,35 @@ dispatch.
 
 ## Write path (Step 6, in progress)
 
-`update_project_status` is registered only when `DATABASE_URL` is set and the caller holds the required scope. It never mutates data directly:
+`update_project_status` is registered only when `DATABASE_URL` is set and the caller holds `mcp:write`. It never mutates data directly:
 
 1. **Dry run:** the update runs inside a tenant-pinned transaction with `lock_timeout`/`statement_timeout` that is always rolled back. The preview carries the before/after rows and the affected count.
 2. **Proposal:** after the rollback, a `PENDING` proposal is persisted with a UUIDv7 id, the canonical hash of `{tenantId, toolName, args}`, the preview, a one-time nonce, and a five-minute expiry.
-3. **Response:** `{ status: "APPROVAL_REQUIRED", proposalId, expiresAt, preview }`; free-text fields are framed as untrusted data.
+3. **Approval request:**
+   - _Modern clients (2026-07-28):_ an MRTR `input_required` result carrying a URL-mode `inputRequests.approve` entry that points at the approval URL, plus an HMAC-SHA256 `requestState` bound to the authenticated tenant and user with a short TTL. No approval credential enters the model's context.
+   - _Legacy clients:_ `{ status: "APPROVAL_REQUIRED", proposalId, expiresAt, approvalUrl, preview }`; free-text fields are framed as untrusted data.
+4. **Retry:** retrying the same `tools/call` with the echoed `requestState` and `inputResponses` returns the proposal's recorded status (`PENDING`, `APPROVED`, …). A `requestState` that is tampered with, expired, or bound to another principal is refused at the protocol seam (`-32602`), and one whose payload no longer matches the tool or arguments is refused by the handler.
 
-Approval and execution (MRTR/Ed25519 approval, receipts, stale-preview detection) are not implemented yet: no request can change business data through this endpoint.
+Executing an approved proposal (receipts, TOCTOU re-check) is not implemented yet: no request can change business data through this endpoint.
+
+## Approval endpoint
+
+`GET|POST /approve/:proposalId` is mounted only when `DATABASE_URL` is set, and sits behind the same bearer wall as `/mcp`. Both methods require `mcp:approve` (`403 insufficient_scope` otherwise); tenant and approver identity come only from the verified token.
+
+- `GET` returns the proposal summary (status, requester, expiry, hash, framed before/after previews). Another tenant's proposal answers `404`.
+- `POST` with `{"decision":"approve"|"reject"}` records the decision.
+
+| Case                                               | HTTP |
+| -------------------------------------------------- | ---- |
+| Decision recorded                                  | 200  |
+| Unknown proposal, or one from another tenant       | 404  |
+| Approver is the requester (separation of duties)   | 403  |
+| Proposal is not pending (already decided)          | 409  |
+| Proposal expired (it is marked `EXPIRED`)          | 410  |
+| Browser `Origin` header does not match this server | 403  |
+| Malformed body                                     | 400  |
+
+Approval URLs carry no credentials. The endpoint has no cookies or ambient credentials (bearer tokens only), so classic CSRF does not apply; the `Origin` check is defense in depth until the Step 7 console adds SameSite cookie sessions.
 
 ## Not supported (by design)
 
@@ -221,16 +243,17 @@ Approval and execution (MRTR/Ed25519 approval, receipts, stale-preview detection
 
 The contract above is enforced by tests under `apps/mcp-server/test/`:
 
-| File                          | Covers                                                                                        |
-| ----------------------------- | --------------------------------------------------------------------------------------------- |
-| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch, bearer-auth enforcement          |
-| `mcp.modern-protocol.test.ts` | Discovery, version negotiation, header/body consistency, tool validation, concurrency         |
-| `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs                     |
-| `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                                   |
-| `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, subject, scope parsing |
-| `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                           |
-| `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script             |
-| `untrusted.test.ts`           | Unicode stripping, `<untrusted_data>` framing and escaping, structured sanitization           |
-| `scopes.test.ts`              | Scope metadata, discovery filtering, `403 insufficient_scope` invocation gate                 |
+| File                          | Covers                                                                                                           |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch, bearer-auth enforcement                             |
+| `mcp.modern-protocol.test.ts` | Discovery, version negotiation, header/body consistency, tool validation, concurrency                            |
+| `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs                                        |
+| `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                                                      |
+| `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, subject, scope parsing                    |
+| `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                                              |
+| `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script                                |
+| `untrusted.test.ts`           | Unicode stripping, `<untrusted_data>` framing and escaping, structured sanitization                              |
+| `scopes.test.ts`              | Scope metadata, discovery filtering, `403 insufficient_scope` invocation gate                                    |
+| `approval.test.ts`            | requestState binding/tamper rejection, approval endpoint (scope, SoD, tenant, conflict, origin), MRTR round trip |
 
 All `/mcp` tests build authenticated requests through `test/helpers/auth-fixture.ts` and `test/helpers/oidc.ts`; an unauthenticated request must never reach MCP dispatch. Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.
