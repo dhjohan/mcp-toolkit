@@ -328,6 +328,8 @@ describeWithDocker("approval endpoint", () => {
 
       // Before approval, a retry reports the proposal as pending.
       const pending = await postModernMcp<{
+        isError?: boolean;
+        content?: Array<{ type: string; text?: string }>;
         structuredContent?: { status: string; proposalId: string };
       }>(
         server.baseUrl,
