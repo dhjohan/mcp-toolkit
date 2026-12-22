@@ -8,7 +8,7 @@ change server behavior, update this document and the tests in the same change.
 token (OAuth 2.1 resource server) and binds only to `127.0.0.1`. A missing,
 invalid, expired, or wrong-audience token is rejected with `401` and a
 `WWW-Authenticate: Bearer` challenge before any MCP dispatch. Tool visibility
-and invocation are gated on a required scope. When a rate-limit backend is
+and invocation are gated on scopes (see Scopes). When a rate-limit backend is
 configured, authenticated POSTs are also throttled per verified user (see
 Rate limiting). Tool output is redacted, stripped of invisible format
 controls, and free text is framed as untrusted data (see Tool output
@@ -101,6 +101,7 @@ bearer middleware before the SDK sees the request and are not JSON-RPC errors.
 | Scenario                                              | HTTP | JSON-RPC code      | Notes                                                                                 |
 | ----------------------------------------------------- | ---- | ------------------ | ------------------------------------------------------------------------------------- |
 | Missing/invalid/expired/wrong-audience bearer token   | 401  | n/a (not JSON-RPC) | `WWW-Authenticate: Bearer` challenge with `resource_metadata`; no internals disclosed |
+| Valid token missing the tool's scope                  | 403  | n/a (not JSON-RPC) | `error="insufficient_scope"` challenge with `scope` and `resource_metadata`           |
 | Body is not valid JSON                                | 400  | `-32700`           | Parse error; no internals disclosed                                                   |
 | Missing `_meta` envelope / missing envelope keys      | 400  | `-32602`           | Message names the missing envelope keys                                               |
 | `MCP-Protocol-Version` header disagrees with envelope | 400  | `-32020`           | Header/body cross-check failure                                                       |
@@ -180,6 +181,24 @@ the HTTP status and JSON-RPC code are the stable contract.
 - Legacy support exists for compatibility only; new clients should use the
   modern envelope.
 
+## Scopes
+
+The protected-resource metadata advertises every scope this server understands:
+
+| Scope                                                | Grants                                                       |
+| ---------------------------------------------------- | ------------------------------------------------------------ |
+| `mcp:read` (configurable via `OAUTH_REQUIRED_SCOPE`) | Read-only tools (`get_server_status`, `list_projects`)       |
+| `mcp:write`                                          | The write path (`update_project_status`: preview + proposal) |
+| `mcp:approve`                                        | Deciding on approval proposals (Step 6)                      |
+| `mcp:audit`                                          | Reading the audit trail and console (Step 7)                 |
+
+Tools are filtered out of `tools/list` when the token lacks their scope, and an
+invocation of a tool whose scope is missing is refused with
+`403 insufficient_scope` (RFC 6750 §3.1): an OAuth error JSON body plus a
+`WWW-Authenticate: Bearer` challenge advertising the required `scope` and the
+`resource_metadata` URL. That gate runs after bearer authentication and before
+dispatch.
+
 ## Write path (Step 6, in progress)
 
 `update_project_status` is registered only when `DATABASE_URL` is set and the caller holds the required scope. It never mutates data directly:
@@ -212,5 +231,6 @@ The contract above is enforced by tests under `apps/mcp-server/test/`:
 | `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                           |
 | `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script             |
 | `untrusted.test.ts`           | Unicode stripping, `<untrusted_data>` framing and escaping, structured sanitization           |
+| `scopes.test.ts`              | Scope metadata, discovery filtering, `403 insufficient_scope` invocation gate                 |
 
 All `/mcp` tests build authenticated requests through `test/helpers/auth-fixture.ts` and `test/helpers/oidc.ts`; an unauthenticated request must never reach MCP dispatch. Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.

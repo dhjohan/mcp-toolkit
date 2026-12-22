@@ -16,7 +16,7 @@ beforeAll(async () => {
     jwksUri: issuer.jwksUri,
     resourceUrl: issuer.resourceUrl,
     tenantClaim: "tenant_id",
-    requiredScope: "mcp:status",
+    requiredScope: "mcp:read",
   };
 });
 
@@ -34,7 +34,7 @@ describe("createTokenVerifier", () => {
     expect(info.tenantId).toBe("tenant-a");
     expect(info.userId).toBe("test-subject");
     expect(info.clientId).toBe("test-client");
-    expect(info.scopes).toEqual(["mcp:status"]);
+    expect(info.scopes).toEqual(["mcp:read"]);
     expect(info.resource).toEqual(new URL(config.resourceUrl));
     expect(typeof info.expiresAt).toBe("number");
   });

@@ -19,7 +19,7 @@ describe("loadConfig", () => {
       jwksUri: "http://localhost:8080/realms/mcp/protocol/openid-connect/certs",
       resourceUrl: "http://localhost:3000/mcp",
       tenantClaim: "tenant_id",
-      requiredScope: "mcp:status",
+      requiredScope: "mcp:read",
     });
   });
 
