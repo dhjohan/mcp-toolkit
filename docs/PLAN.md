@@ -51,10 +51,17 @@ Commits: `08b397f` (fail-closed config), `2628ba1` (verifier + tenant claims),
 fixes). Merged via PR #4 on 2026-12-21 with CI green (verify, secret scan,
 Trivy, dependency review, CodeQL). See [HANDOFF.md](../HANDOFF.md) for details.
 
-### Step 4 — Read-only business tools ⬜
+### Step 4 — Read-only business tools ✅ (landing on `feat/step-4-read-only-tools`)
 
 Parameterized repository layer; schema exposure; tenant predicates on every
 query; no caller-supplied SQL; tenant from verified principal only.
+
+Delivered: PostgreSQL 16 via `pg` with numbered `.sql` migrations
+(`db:migrate`), `tenants` + `projects` schema, row-level security **plus**
+explicit `WHERE tenant_id = $1` predicates (each layer independently tested),
+transaction-local `app.tenant_id` pinning, keyset pagination, and the
+read-only `list_projects` tool registered only when `DATABASE_URL` is set
+(fail closed). Integration tests use Testcontainers and are Docker-gated.
 
 ### Step 5 — Guardrails ⬜
 
