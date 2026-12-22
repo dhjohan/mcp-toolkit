@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPool, withTenantTransaction } from "../src/db/pool.js";
@@ -292,6 +293,178 @@ describeWithDocker("Step 4 database integration", () => {
       await admin.query("DELETE FROM projects WHERE id = $1", [
         inserted.rows[0]?.id,
       ]);
+      await admin.end();
+    }
+  });
+
+  it("enforces tenant isolation on proposals", async () => {
+    const admin = createPool(postgres.adminUrl);
+    const pool = createPool(postgres.appUrl);
+    const hash = "a".repeat(64);
+    const insert = (tenantId: string, nonce: string) =>
+      admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, nonce, expires_at)
+         VALUES (gen_random_uuid(), $1, 'user-a', 'client-a', 'demo_tool',
+                 $2, '{}'::jsonb, $3, now() + interval '5 minutes')
+         RETURNING id`,
+        [tenantId, hash, nonce],
+      );
+    try {
+      const insertedA = await insert(postgres.tenantA, "nonce-rls-a");
+      await insert(postgres.tenantB, "nonce-rls-b");
+
+      const visible = await withTenantTransaction(
+        pool,
+        postgres.tenantA,
+        (client) => client.query<{ id: string }>("SELECT id FROM proposals"),
+      );
+      expect(visible.rows.map((row) => row.id)).toEqual([
+        insertedA.rows[0]?.id,
+      ]);
+
+      // A write pinned to tenant A cannot create a tenant B row.
+      await expect(
+        withTenantTransaction(pool, postgres.tenantA, (client) =>
+          client.query(
+            `INSERT INTO proposals
+               (id, tenant_id, requester_user_id, requester_client_id,
+                tool_name, canonical_args_hash, args, nonce, expires_at)
+             VALUES (gen_random_uuid(), $1, 'user-a', 'client-a', 'demo_tool',
+                     $2, '{}'::jsonb, 'nonce-rls-cross', now() + interval '5 minutes')`,
+            [postgres.tenantB, hash],
+          ),
+        ),
+      ).rejects.toThrow(/row-level security/);
+    } finally {
+      await pool.end();
+      await admin.end();
+    }
+  });
+
+  it("advances proposals only through legal transitions", async () => {
+    const pool = createPool(postgres.appUrl);
+    try {
+      const created = await withTenantTransaction(
+        pool,
+        postgres.tenantA,
+        (client) =>
+          client.query<{ id: string }>(
+            `INSERT INTO proposals
+               (id, tenant_id, requester_user_id, requester_client_id,
+                tool_name, canonical_args_hash, args, nonce, expires_at)
+             VALUES (gen_random_uuid(), current_setting('app.tenant_id')::uuid,
+                     'user-a', 'client-a', 'demo_tool', $1, '{}'::jsonb,
+                     'nonce-state-machine', now() + interval '5 minutes')
+             RETURNING id`,
+            ["b".repeat(64)],
+          ),
+      );
+      const id = created.rows[0]?.id;
+
+      // PENDING cannot jump straight to EXECUTED.
+      await expect(
+        withTenantTransaction(pool, postgres.tenantA, (client) =>
+          client.query(
+            "UPDATE proposals SET status = 'EXECUTED', executed_at = now() WHERE id = $1",
+            [id],
+          ),
+        ),
+      ).rejects.toThrow(/illegal proposal status transition/);
+
+      // PENDING -> APPROVED is legal and bumps the row version.
+      const approved = await withTenantTransaction(
+        pool,
+        postgres.tenantA,
+        (client) =>
+          client.query<{ row_version: string }>(
+            `UPDATE proposals
+                SET status = 'APPROVED', approved_by = 'approver-1',
+                    approved_at = now()
+              WHERE id = $1
+          RETURNING row_version`,
+            [id],
+          ),
+      );
+      expect(Number(approved.rows[0]?.row_version)).toBe(2);
+
+      // Terminal-ish regressions are rejected.
+      await expect(
+        withTenantTransaction(pool, postgres.tenantA, (client) =>
+          client.query(
+            "UPDATE proposals SET status = 'PENDING' WHERE id = $1",
+            [id],
+          ),
+        ),
+      ).rejects.toThrow(/illegal proposal status transition/);
+
+      // Identity and tenant are immutable.
+      await expect(
+        withTenantTransaction(pool, postgres.tenantA, (client) =>
+          client.query("UPDATE proposals SET tenant_id = $1 WHERE id = $2", [
+            postgres.tenantB,
+            id,
+          ]),
+        ),
+      ).rejects.toThrow();
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("allows at most one tenant-matched receipt per proposal", async () => {
+    const admin = createPool(postgres.adminUrl);
+    const pool = createPool(postgres.appUrl);
+    const hash = "c".repeat(64);
+    try {
+      const proposal = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, nonce, expires_at)
+         VALUES (gen_random_uuid(), $1, 'user-a', 'client-a', 'demo_tool',
+                 $2, '{}'::jsonb, 'nonce-receipt', now() + interval '5 minutes')
+         RETURNING id`,
+        [postgres.tenantA, hash],
+      );
+      const proposalId = proposal.rows[0]?.id;
+      const insertReceipt = (client: PoolClient, tenantId: string) =>
+        client.query(
+          `INSERT INTO execution_receipts
+             (proposal_id, tenant_id, canonical_args_hash, executed_by)
+           VALUES ($1, $2, $3, 'user-a')`,
+          [proposalId, tenantId, hash],
+        );
+
+      await withTenantTransaction(pool, postgres.tenantA, (client) =>
+        insertReceipt(client, postgres.tenantA),
+      );
+
+      // Exactly-once: a second receipt for the same proposal is rejected.
+      await expect(
+        withTenantTransaction(pool, postgres.tenantA, (client) =>
+          insertReceipt(client, postgres.tenantA),
+        ),
+      ).rejects.toThrow(/execution_receipts_proposal_unique|duplicate key/);
+
+      // A receipt pinned to another tenant cannot reference the proposal.
+      await expect(
+        admin.query(
+          `INSERT INTO execution_receipts
+             (proposal_id, tenant_id, canonical_args_hash, executed_by)
+           VALUES ($1, $2, $3, 'user-a')`,
+          [proposalId, postgres.tenantB, hash],
+        ),
+      ).rejects.toThrow(/execution_receipts_proposal_tenant_fk|foreign key/);
+
+      // Append-only, even for the table owner.
+      await expect(
+        admin.query("DELETE FROM execution_receipts WHERE proposal_id = $1", [
+          proposalId,
+        ]),
+      ).rejects.toThrow(/append-only/);
+    } finally {
+      await pool.end();
       await admin.end();
     }
   });

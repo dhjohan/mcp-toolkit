@@ -75,6 +75,9 @@ export async function startPostgres(): Promise<PostgresFixture> {
     await adminPool.query(
       `GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${APP_ROLE}`,
     );
+    // Step 6 tables are written by the approval flow; RLS still scopes them.
+    await adminPool.query(`GRANT INSERT, UPDATE ON proposals TO ${APP_ROLE}`);
+    await adminPool.query(`GRANT INSERT ON execution_receipts TO ${APP_ROLE}`);
 
     await seedDemoData(adminPool);
   } finally {
