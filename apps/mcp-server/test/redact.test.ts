@@ -5,30 +5,27 @@ import {
   redactStructured,
   redactText,
 } from "../src/redact/redact.js";
+import { fakeSecrets } from "./helpers/fake-secrets.js";
 
 describe("redactText", () => {
   it("redacts a JWT", () => {
-    const jwt =
-      "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9." +
-      "eyJzdWIiOiJ0ZXN0IiwibmFtZSI6IlRlc3QifQ." +
-      "dBjftJeZ4CVPmB92Q2b_9dQ8oZ1uK3mJ6cXl0Yz5sR8";
-    const result = redactText(`token=${jwt}`);
+    const result = redactText(`token=${fakeSecrets.jwt()}`);
     expect(result).toBe(`token=${REDACTED}`);
     expect(result).not.toContain("eyJ");
   });
 
   it("redacts bearer and basic auth headers", () => {
-    expect(redactText("Authorization: Bearer abc123def456ghi")).toBe(
+    expect(redactText(`Authorization: ${fakeSecrets.bearer()}`)).toBe(
       `Authorization: ${REDACTED}`,
     );
-    expect(redactText("Authorization: Basic dXNlcjpwYXNzd29yZA==")).toBe(
+    expect(redactText(`Authorization: ${fakeSecrets.basic()}`)).toBe(
       `Authorization: ${REDACTED}`,
     );
   });
 
   it("redacts a credential-bearing connection string", () => {
     const result = redactText(
-      "connect to postgres://admin:s3cret@db.example.com:5432/app now",
+      `connect to ${fakeSecrets.connectionString()} now`,
     );
     expect(result).not.toContain("s3cret");
     expect(result).not.toContain("admin:");
@@ -36,21 +33,18 @@ describe("redactText", () => {
   });
 
   it("redacts a private key block", () => {
-    const key =
-      "-----BEGIN RSA PRIVATE KEY-----\n" +
-      "MIIEowIBAAKCAQEA1234567890\n" +
-      "abcdefABCDEF123456\n" +
-      "-----END RSA PRIVATE KEY-----";
-    const result = redactText(key);
+    const result = redactText(fakeSecrets.privateKey());
     expect(result).toBe(REDACTED);
-    expect(result).not.toContain("MIIE");
+    expect(result).not.toContain("FAKE_KEY_BODY");
   });
 
   it.each([
-    ["github token", "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"],
-    ["stripe key", "sk_live_" + "51Hw9nK3mP2qR4t6V8x0Z2b4"],
-    ["aws access key", "AKIAIOSFODNN7EXAMPLE"],
-    ["slack token", "xoxb-" + "1234567890abcdef"],
+    ["github token", fakeSecrets.githubToken()],
+    ["stripe key", fakeSecrets.stripeKey()],
+    ["aws access key", fakeSecrets.awsAccessKey()],
+    ["slack token", fakeSecrets.slackToken()],
+    ["google api key", fakeSecrets.googleApiKey()],
+    ["google oauth token", fakeSecrets.googleOauthToken()],
   ])("redacts a %s", (_name, secret) => {
     const result = redactText(`leaked ${secret} end`);
     expect(result).not.toContain(secret);
@@ -102,7 +96,7 @@ describe("redactText", () => {
       "plain text",
       "a".repeat(1000),
       "!!!???###",
-      "eyJ only-two-parts.but.this.is.not.a.jwt.because",
+      "not-a-real-token-with-dashes.but.still.not.a.jwt",
     ];
     for (const input of inputs) {
       const result = redactText(input);
@@ -118,11 +112,11 @@ describe("redactStructured", () => {
         { id: "11111111-1111-4111-8111-111111111111", name: "Atlas" },
         { id: "22222222-2222-4222-8222-222222222222", name: "bob@example.com" },
       ],
-      nested: { deep: { note: "call 999-9999 or sk_live_abcdef123456" } },
+      nested: {
+        deep: { note: `call 999-9999 or ${fakeSecrets.stripeKey()}` },
+      },
     };
-    const result = redactStructured(input) as typeof input & {
-      nested: { deep: { note: string } };
-    };
+    const result = redactStructured(input);
     expect(result.projects[0]?.name).toBe("Atlas");
     expect(result.projects[1]?.name).toBe(REDACTED);
     expect(result.nested.deep.note).toContain(REDACTED);
