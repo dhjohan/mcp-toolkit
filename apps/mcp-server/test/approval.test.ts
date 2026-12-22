@@ -495,17 +495,26 @@ describeWithDocker("approval endpoint", () => {
     });
     const admin = createPool(postgres.adminUrl);
     try {
-      const { requestState, proposalId, projectId, requesterToken, args } =
+      // A dedicated row keeps this test independent of others that mutate the
+      // seeded projects.
+      const created = await admin.query<{ id: string }>(
+        `INSERT INTO projects (tenant_id, name, status)
+         VALUES ($1, 'Stale Demo', 'active') RETURNING id`,
+        [postgres.tenantA],
+      );
+      const staleProjectId = created.rows[0]?.id;
+
+      const { requestState, proposalId, requesterToken, args } =
         await proposeAndApprove(server, {
-          projectName: "Atlas",
+          projectName: "Stale Demo",
           status: "archived",
         });
 
       // Drift between approval and execution: the approved preview showed
-      // name "Atlas"; the row is renamed afterwards.
+      // name "Stale Demo"; the row is renamed afterwards.
       await admin.query(
-        "UPDATE projects SET name = 'Atlas renamed' WHERE id = $1",
-        [projectId],
+        "UPDATE projects SET name = 'Stale Demo renamed' WHERE id = $1",
+        [staleProjectId],
       );
 
       const retried = await retryCall(
@@ -521,9 +530,9 @@ describeWithDocker("approval endpoint", () => {
       // Nothing was applied and no receipt exists.
       const project = await admin.query<{ status: string; name: string }>(
         "SELECT status, name FROM projects WHERE id = $1",
-        [projectId],
+        [staleProjectId],
       );
-      expect(project.rows[0]?.name).toBe("Atlas renamed");
+      expect(project.rows[0]?.name).toBe("Stale Demo renamed");
       expect(project.rows[0]?.status).toBe("active");
       const receipts = await admin.query<{ count: number }>(
         "SELECT count(*)::int AS count FROM execution_receipts WHERE proposal_id = $1",
@@ -535,6 +544,9 @@ describeWithDocker("approval endpoint", () => {
         [proposalId],
       );
       expect(proposal.rows[0]?.status).toBe("STALE");
+
+      await admin.query("DELETE FROM proposals WHERE id = $1", [proposalId]);
+      await admin.query("DELETE FROM projects WHERE id = $1", [staleProjectId]);
     } finally {
       await admin.end();
       await server.close();
