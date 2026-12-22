@@ -1,10 +1,15 @@
 import { randomBytes } from "node:crypto";
 
 import type { AuthInfo } from "@modelcontextprotocol/server";
-import { McpServer } from "@modelcontextprotocol/server";
+import { inputRequired, McpServer } from "@modelcontextprotocol/server";
 import type { Pool } from "pg";
 import * as z from "zod/v4";
 
+import { getProposalSummary } from "./approval/service.js";
+import type {
+  ApprovalRequestState,
+  ApprovalStateCodec,
+} from "./approval/state.js";
 import {
   emitToolAudit,
   type AuditOutcome,
@@ -67,12 +72,32 @@ const proposalOutputSchema = z.object({
   status: z.literal("APPROVAL_REQUIRED"),
   proposalId: z.string(),
   expiresAt: z.string(),
+  /** Out-of-band URL where an approver decides on the proposal. */
+  approvalUrl: z.string(),
   preview: z.object({
     before: projectPreviewSchema.nullable(),
     after: projectPreviewSchema.nullable(),
     affectedRows: z.number().int(),
   }),
 });
+
+const approvalDecisionOutputSchema = z.object({
+  status: z.enum([
+    "PENDING",
+    "APPROVED",
+    "REJECTED",
+    "EXPIRED",
+    "EXECUTED",
+    "STALE",
+  ]),
+  proposalId: z.string(),
+  message: z.string(),
+});
+
+const updateProjectStatusOutputSchema = z.union([
+  proposalOutputSchema,
+  approvalDecisionOutputSchema,
+]);
 
 /** Per-request services a tool may need. Absent means the feature is off. */
 export type ServerDependencies = {
@@ -83,6 +108,12 @@ export type ServerDependencies = {
    * when absent (tests only) audit emission is skipped.
    */
   auditSink?: AuditSink;
+  /** HMAC codec sealing the MRTR `requestState` for the approval round. */
+  approvalCodec?: ApprovalStateCodec;
+  /** Public base URL of the approval endpoint. */
+  approvalBaseUrl?: string;
+  /** Protocol era of the instance; legacy clients cannot do MRTR. */
+  era?: "legacy" | "modern";
 };
 
 /**
@@ -134,10 +165,14 @@ export function buildServer(
   requiredScope: string,
   deps: ServerDependencies = {},
 ): McpServer {
-  const server = new McpServer({
-    name: SERVER_NAME,
-    version: SERVER_VERSION,
-  });
+  const server = new McpServer(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    // Echoed requestState is attacker-controlled on re-entry; the seam runs
+    // this verifier before the handler and hands it the decoded payload.
+    deps.approvalCodec
+      ? { requestState: { verify: deps.approvalCodec.verify } }
+      : undefined,
+  );
 
   if (hasScope(authInfo, requiredScope)) {
     server.registerTool(
@@ -249,17 +284,70 @@ export function buildServer(
           description:
             "Preview a project status change and create an approval proposal. Never modifies data: the change is only applied after an approver accepts the proposal.",
           inputSchema: updateProjectStatusInputSchema,
-          outputSchema: proposalOutputSchema,
+          outputSchema: updateProjectStatusOutputSchema,
           annotations: {
             readOnlyHint: false,
             destructiveHint: true,
             idempotentHint: false,
           },
         },
-        async (args) => {
+        async (args, ctx) => {
           const audit = auditContext(authInfo, "update_project_status");
+          const toolName = "update_project_status";
           let outcome: AuditOutcome = "error";
           try {
+            const argsHash = canonicalArgsHash({
+              tenantId: audit.tenantId,
+              toolName,
+              args,
+            });
+
+            // Retry round of an MRTR approval: the seam has already verified
+            // the echoed requestState, so this is its decoded payload.
+            const echoed = ctx.mcpReq.requestState<ApprovalRequestState>();
+            if (echoed !== undefined) {
+              if (
+                echoed.toolName !== toolName ||
+                echoed.canonicalArgsHash !== argsHash
+              ) {
+                throw new Error("Approval state does not match this request");
+              }
+              const proposal = await getProposalSummary(
+                pool,
+                audit.tenantId,
+                echoed.proposalId,
+              );
+              if (!proposal) {
+                throw new Error("Proposal not found");
+              }
+              const messages: Record<string, string> = {
+                PENDING: "Approval is still pending.",
+                APPROVED: "Proposal approved.",
+                REJECTED: "Proposal rejected.",
+                EXPIRED: "Proposal expired; propose the change again.",
+                EXECUTED: "Proposal already executed.",
+                STALE: "Proposal is stale; propose the change again.",
+              };
+              const structuredContent = redactStructured(
+                sanitizeStructured({
+                  status: proposal.status,
+                  proposalId: proposal.proposalId,
+                  message:
+                    messages[proposal.status] ?? "Proposal state unknown.",
+                }),
+              );
+              outcome = "ok";
+              return {
+                content: [
+                  {
+                    type: "text" as const,
+                    text: JSON.stringify(structuredContent),
+                  },
+                ],
+                structuredContent,
+              };
+            }
+
             // Phase A: the real queries inside a transaction that is always
             // rolled back, so the preview is exact but has no side effects.
             const preview = await dryRunInTenantTransaction(
@@ -281,12 +369,8 @@ export function buildServer(
                   tenantId: audit.tenantId,
                   requesterUserId: userIdFromPrincipal(authInfo),
                   requesterClientId: authInfo?.clientId ?? "unknown",
-                  toolName: "update_project_status",
-                  canonicalArgsHash: canonicalArgsHash({
-                    tenantId: audit.tenantId,
-                    toolName: "update_project_status",
-                    args,
-                  }),
+                  toolName,
+                  canonicalArgsHash: argsHash,
                   args,
                   beforePreview: preview.before,
                   afterPreview: preview.after,
@@ -295,11 +379,41 @@ export function buildServer(
                 }),
             );
 
+            const approvalUrl = `${deps.approvalBaseUrl ?? ""}${proposal.id}`;
+
+            // Modern clients get the MRTR round: an embedded URL elicitation
+            // plus HMAC-protected state. The approval itself happens
+            // out-of-band at the URL, so no approval credential ever reaches
+            // the model's context.
+            if (deps.era === "modern" && deps.approvalCodec) {
+              const requestState = await deps.approvalCodec.mint(
+                {
+                  proposalId: proposal.id,
+                  toolName,
+                  canonicalArgsHash: argsHash,
+                },
+                ctx,
+              );
+              outcome = "ok";
+              return inputRequired({
+                inputRequests: {
+                  approve: inputRequired.elicitUrl({
+                    message: `Open ${approvalUrl} to approve or reject this change.`,
+                    url: approvalUrl,
+                  }),
+                },
+                requestState,
+              });
+            }
+
+            // Legacy clients cannot do MRTR: return the same information as
+            // structured content they can act on manually.
             const structuredContent = redactStructured(
               sanitizeStructured({
                 status: "APPROVAL_REQUIRED" as const,
                 proposalId: proposal.id,
                 expiresAt: proposal.expiresAt.toISOString(),
+                approvalUrl,
                 preview: {
                   before: frameProjectRow(preview.before),
                   after: frameProjectRow(preview.after),

@@ -162,3 +162,50 @@ describe("rate limit configuration", () => {
     ).toThrow(/RATE_LIMIT_WINDOW_SECONDS/);
   });
 });
+
+describe("approval configuration", () => {
+  it("defaults to a per-process random secret and a five-minute TTL", () => {
+    const config = loadConfig({ ...REQUIRED_ENV });
+
+    expect(config.approval.hmacSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(config.approval.ttlSeconds).toBe(300);
+    expect(config.approval.baseUrl).toBeUndefined();
+  });
+
+  it("uses a different random secret per load", () => {
+    const first = loadConfig({ ...REQUIRED_ENV });
+    const second = loadConfig({ ...REQUIRED_ENV });
+
+    expect(first.approval.hmacSecret).not.toBe(second.approval.hmacSecret);
+  });
+
+  it("honors explicit approval settings", () => {
+    const config = loadConfig({
+      ...REQUIRED_ENV,
+      APPROVAL_HMAC_SECRET: "shared-secret-0123456789abcdef012345",
+      APPROVAL_TTL_SECONDS: "120",
+      APPROVAL_BASE_URL: "https://guard.example.com/approve/",
+    });
+
+    expect(config.approval).toEqual({
+      hmacSecret: "shared-secret-0123456789abcdef012345",
+      ttlSeconds: 120,
+      baseUrl: "https://guard.example.com/approve/",
+    });
+  });
+
+  it("rejects a secret shorter than 32 characters", () => {
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, APPROVAL_HMAC_SECRET: "too-short" }),
+    ).toThrow(/APPROVAL_HMAC_SECRET/);
+  });
+
+  it("rejects a non-positive TTL and a non-http base URL", () => {
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, APPROVAL_TTL_SECONDS: "0" }),
+    ).toThrow(/APPROVAL_TTL_SECONDS/);
+    expect(() =>
+      loadConfig({ ...REQUIRED_ENV, APPROVAL_BASE_URL: "ftp://example.com" }),
+    ).toThrow(/APPROVAL_BASE_URL/);
+  });
+});
