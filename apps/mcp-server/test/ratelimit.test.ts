@@ -457,11 +457,12 @@ describeWithDocker("Valkey-backed token bucket (real Lua script)", () => {
   });
 
   it("refills over real elapsed time", async () => {
-    // 1 token per millisecond: a short wait refills a measurable number.
+    // One token per second: the consume loop below cannot refill a whole
+    // token even if each round trip takes a few milliseconds.
     const backend = createRedisRateLimiter({
       url: valkey.url,
-      capacity: 1_000,
-      windowMs: 1_000,
+      capacity: 5,
+      windowMs: 5_000,
     });
     const key = rateLimitKey({
       tenantId: "tenant-a",
@@ -470,14 +471,13 @@ describeWithDocker("Valkey-backed token bucket (real Lua script)", () => {
     });
 
     try {
-      for (let i = 0; i < 1_000; i += 1) {
-        await backend.limiter.consume(key);
+      for (let i = 0; i < 5; i += 1) {
+        expect((await backend.limiter.consume(key)).allowed).toBe(true);
       }
       expect((await backend.limiter.consume(key)).allowed).toBe(false);
 
-      await sleep(100);
-      const refilled = await backend.limiter.consume(key);
-      expect(refilled.allowed).toBe(true);
+      await sleep(1_100);
+      expect((await backend.limiter.consume(key)).allowed).toBe(true);
     } finally {
       await backend.close();
     }
