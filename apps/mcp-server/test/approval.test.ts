@@ -596,4 +596,48 @@ describeWithDocker("approval endpoint", () => {
       await server.close();
     }
   });
+
+  it("refuses an argument swap under an approved requestState", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const { requestState, proposalId, projectId, requesterToken } =
+        await proposeAndApprove(server, {
+          projectName: "Atlas",
+          status: "archived",
+        });
+
+      // Same state, different arguments: the recomputed hash no longer
+      // matches the approved proposal.
+      const swapped = await retryCall(
+        server,
+        requesterToken,
+        { projectId, status: "active" },
+        requestState,
+      );
+      expect(swapped.body.result?.isError).toBe(true);
+
+      const project = await admin.query<{ status: string }>(
+        "SELECT status FROM projects WHERE id = $1",
+        [projectId],
+      );
+      expect(project.rows[0]?.status).toBe("archived");
+      const receipts = await admin.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM execution_receipts WHERE proposal_id = $1",
+        [proposalId],
+      );
+      expect(receipts.rows[0]?.count).toBe(0);
+      const proposal = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [proposalId],
+      );
+      expect(proposal.rows[0]?.status).toBe("APPROVED");
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
 });

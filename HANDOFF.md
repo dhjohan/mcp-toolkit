@@ -1,32 +1,39 @@
 # MCP Guard — Handoff for Future Agents
 
-**Updated:** 2026-12-22 · **Branch:** `main` @ `cdfef67` (Steps 1–5 and 5b merged; Step 6 started; this refresh rides the `feat/step-6-canonical-hash` PR)
+**Updated:** 2026-12-22 · **Branch:** `main` @ `7a5cec4` (Steps 1–5 and most of Step 6 merged; this refresh rides the `feat/step-6-exit-criteria` PR)
 **Read first:** [AGENTS.md](AGENTS.md) (binding rules), [docs/PLAN.md](docs/PLAN.md) (canonical plan), [ARCHITECTURE.md](ARCHITECTURE.md) (structure & invariants), [docs/PROTOCOL.md](docs/PROTOCOL.md) (wire contract)
 
 ## Where things stand
 
 MCP Guard is a security-first MCP server built in steps. Steps 1–5 are fully
-merged to `main` (guardrails via PR #8, rate limiter via PR #10, docs
-amendment via PR #9, Unicode stripping + `<untrusted_data>` framing via PR
-#11). Step 6 (HITL write path) has started with the shared JCS
-canonicalization module on `feat/step-6-canonical-hash`. Steps 7–8 (durable
-audit, hardening) have not started.
+merged to `main`. Step 6 (HITL write path) is nearly complete: JCS hashing
+(#12), proposal/receipt persistence (#13), the dry-run proposal tool (#14),
+the scope model with the 403 gate (#15), the approval endpoint with the MRTR
+round (#16), and verified execution with TOCTOU re-check and receipts (#17).
+Only the Ed25519 copy/paste fallback token remains. Steps 7–8 (durable audit,
+hardening) have not started.
 
 ### Branch / merge state
 
-| Ref                              | Contents                                                                                                        | Status                        |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `main`                           | Steps 1–5 + 5b: governance, skeleton, protocol hardening, auth wall, read-only tools, guardrails, rate limiter  | Merged; current               |
-| `feat/step-1-walking-skeleton`   | Step 1 — merged via PR #2 (`041f18b`)                                                                           | Merged                        |
-| `feat/step-2-protocol-hardening` | Step 2 — merged via PR #3 (`9fd027e`)                                                                           | Merged                        |
-| `feat/step-3-auth-wall`          | Step 3 — auth wall; merged via PR #4 (`b97d478`)                                                                | Merged                        |
-| `docs/plan-architecture-handoff` | PLAN/ARCHITECTURE/HANDOFF + staleness fixes; merged via PR #5                                                   | Merged                        |
-| `feat/step-4-read-only-tools`    | Step 4 — PostgreSQL data layer, `list_projects`, migrations, Testcontainers tests; merged via PR #6 (`4862eda`) | Merged                        |
-| `feat/step-5-guardrails`         | Step 5 — redactor, audit sink, correlation IDs, fail-closed tool output                                         | Merged via PR #8 (`9b7fb2f`)  |
-| `docs/plan-amendment-hitl-audit` | PLAN amendment (2026-12-21 blueprint review) + state refresh                                                    | Merged via PR #9 (`c214e32`)  |
-| `feat/step-5b-rate-limit`        | Step 5b — Valkey rate limiter, HTTP gate, audit events, Testcontainers                                          | Merged via PR #10 (`3a8a55b`) |
-| `sec/step-5-injection-hardening` | Unicode stripping + `<untrusted_data>` framing of free-text tool output                                         | Merged via PR #11 (`cdfef67`) |
-| `feat/step-6-canonical-hash`     | Step 6 slice 1 — RFC 8785 JCS canonicalization + `canonicalArgsHash`                                            | **This branch; open PR #12**  |
+| Ref                                 | Contents                                                                                                        | Status                        |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `main`                              | Steps 1–5 + 5b: governance, skeleton, protocol hardening, auth wall, read-only tools, guardrails, rate limiter  | Merged; current               |
+| `feat/step-1-walking-skeleton`      | Step 1 — merged via PR #2 (`041f18b`)                                                                           | Merged                        |
+| `feat/step-2-protocol-hardening`    | Step 2 — merged via PR #3 (`9fd027e`)                                                                           | Merged                        |
+| `feat/step-3-auth-wall`             | Step 3 — auth wall; merged via PR #4 (`b97d478`)                                                                | Merged                        |
+| `docs/plan-architecture-handoff`    | PLAN/ARCHITECTURE/HANDOFF + staleness fixes; merged via PR #5                                                   | Merged                        |
+| `feat/step-4-read-only-tools`       | Step 4 — PostgreSQL data layer, `list_projects`, migrations, Testcontainers tests; merged via PR #6 (`4862eda`) | Merged                        |
+| `feat/step-5-guardrails`            | Step 5 — redactor, audit sink, correlation IDs, fail-closed tool output                                         | Merged via PR #8 (`9b7fb2f`)  |
+| `docs/plan-amendment-hitl-audit`    | PLAN amendment (2026-12-21 blueprint review) + state refresh                                                    | Merged via PR #9 (`c214e32`)  |
+| `feat/step-5b-rate-limit`           | Step 5b — Valkey rate limiter, HTTP gate, audit events, Testcontainers                                          | Merged via PR #10 (`3a8a55b`) |
+| `sec/step-5-injection-hardening`    | Unicode stripping + `<untrusted_data>` framing of free-text tool output                                         | Merged via PR #11 (`cdfef67`) |
+| `feat/step-6-canonical-hash`        | Step 6 slice 1 — RFC 8785 JCS canonicalization + `canonicalArgsHash`                                            | Merged via PR #12 (`36f7760`) |
+| `feat/step-6-proposals-persistence` | Step 6 slice 2 — `proposals`/`execution_receipts`, RLS, transition trigger                                      | Merged via PR #13 (`b5ec0e8`) |
+| `feat/step-6-dry-run-preview`       | Step 6 slice 3 — Phase A dry run + `update_project_status` proposal tool                                        | Merged via PR #14 (`59a58c2`) |
+| `feat/step-6-scope-model`           | Step 6 slice 4 — scope model + `403 insufficient_scope` gate                                                    | Merged via PR #15 (`acfe836`) |
+| `feat/step-6-approval-flow`         | Step 6 slice 5 — `/approve` endpoint + MRTR `requestState` round                                                | Merged via PR #16 (`77cba7d`) |
+| `feat/step-6-execution`             | Step 6 slice 6 — Phase C verified execution, TOCTOU, receipts, concurrent replay                                | Merged via PR #17 (`7a5cec4`) |
+| `feat/step-6-exit-criteria`         | Step 6 close-out — argument-swap test, state docs                                                               | **This branch; open PR**      |
 
 ### What works today (on `main`)
 
@@ -155,8 +162,8 @@ Docker-gated database tests.
 
 ## Immediate next steps
 
-1. Step 6 remaining slices (amended plan): `proposals`/`execution_receipts` migrations; Phase A dry-run preview; Phase B MRTR + Ed25519 approval (SoD, CSRF, scopes); Phase C verified execution with receipts and TOCTOU re-check; concurrent replay tests.
-2. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it (Step 5 was flipped in PR #11).
+1. Step 6 remainder: the Ed25519 copy/paste approval token and its round-trip test (then flip Step 6 to ✅ and refresh this file again).
+2. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it (Step 5 was flipped in PR #11; Step 6 is 🔶 while the fallback is pending).
 
 ## Resolved decisions
 
