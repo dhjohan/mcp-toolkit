@@ -56,8 +56,11 @@ export type RateLimitDecision = {
 
 /** The rate-limit backend is unavailable. Fail closed. */
 export class RateLimitBackendError extends Error {
-  constructor(message = "Rate limiter backend is unavailable") {
-    super(message);
+  constructor(
+    message = "Rate limiter backend is unavailable",
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
     this.name = "RateLimitBackendError";
   }
 }
@@ -149,10 +152,12 @@ export class TokenBucketRateLimiter implements RateLimiter {
         this.refillPerMilli,
         this.options.windowMs,
       );
-    } catch {
+    } catch (error) {
       // Map any backend failure to an explicit fail-closed error; never let an
-      // unreachable limiter degrade into "allow".
-      throw new RateLimitBackendError();
+      // unreachable limiter degrade into "allow". The cause is kept for
+      // server-side diagnosis but the message stays generic (it is what
+      // reaches the 503 response).
+      throw new RateLimitBackendError(undefined, { cause: error });
     }
 
     return {

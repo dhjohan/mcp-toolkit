@@ -68,7 +68,21 @@ type ConsumeTokenBucketCommand = (
 ) => Promise<[number, number, number]>;
 
 class RedisTokenBucketStore implements RateLimitStore {
-  constructor(private readonly client: Redis) {}
+  /**
+   * The client typed to include the script command registered in
+   * `createRedisRateLimiter`. It is invoked as a member expression: ioredis
+   * installs the command on the instance, so calling a detached reference
+   * would lose `this`.
+   */
+  private readonly client: Redis & {
+    consumeTokenBucket: ConsumeTokenBucketCommand;
+  };
+
+  constructor(client: Redis) {
+    this.client = client as Redis & {
+      consumeTokenBucket: ConsumeTokenBucketCommand;
+    };
+  }
 
   async consumeToken(
     key: string,
@@ -76,10 +90,12 @@ class RedisTokenBucketStore implements RateLimitStore {
     refillPerMilli: number,
     ttlMs: number,
   ): Promise<ConsumedTokenBucket> {
-    const command = (
-      this.client as Redis & { consumeTokenBucket: ConsumeTokenBucketCommand }
-    ).consumeTokenBucket;
-    const result = await command(key, capacity, refillPerMilli, ttlMs);
+    const result = await this.client.consumeTokenBucket(
+      key,
+      capacity,
+      refillPerMilli,
+      ttlMs,
+    );
     return {
       allowed: result[0] === 1,
       remainingMilliTokens: Number(result[1]),
