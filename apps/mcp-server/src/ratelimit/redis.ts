@@ -106,16 +106,18 @@ export type RedisRateLimiterOptions = {
 /**
  * Builds a rate limiter backed by a real Redis/Valkey server.
  *
- * `enableOfflineQueue: false` makes commands reject immediately when the
- * connection is not established. Combined with the limiter's fail-closed
- * behavior, an unreachable backend produces a denial instead of hanging or
- * silently allowing traffic.
+ * Commands may queue briefly while the connection is established, so a cold
+ * start does not reject the very first request, but every command is bounded:
+ * `connectTimeout` caps the dial and `commandTimeout` caps the queue wait plus
+ * round trip. Combined with the limiter's fail-closed mapping, an unreachable
+ * backend becomes a prompt denial instead of a hang or a silent allow.
  */
 export function createRedisRateLimiter(
   options: RedisRateLimiterOptions,
 ): RateLimiterBackend {
   const client = new Redis(options.url, {
-    enableOfflineQueue: false,
+    connectTimeout: 2_000,
+    commandTimeout: 2_500,
     maxRetriesPerRequest: 1,
   });
   client.defineCommand("consumeTokenBucket", {
