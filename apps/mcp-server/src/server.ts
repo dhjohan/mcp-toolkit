@@ -3,6 +3,11 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { Pool } from "pg";
 import * as z from "zod/v4";
 
+import {
+  emitToolAudit,
+  type AuditOutcome,
+  type AuditSink,
+} from "./audit/audit.js";
 import { hasScope, tenantFromPrincipal } from "./auth/principal.js";
 import { withTenantTransaction } from "./db/pool.js";
 import {
@@ -10,6 +15,8 @@ import {
   listProjectsInputSchema,
   type ListProjectsOutput,
 } from "./db/projects.js";
+import { newCorrelationId } from "./observability/correlation.js";
+import { redactStructured } from "./redact/redact.js";
 
 export const SERVER_NAME = "mcp-guard";
 export const SERVER_VERSION = "0.0.0";
@@ -37,7 +44,25 @@ const listProjectsOutputSchema = z.object({
 export type ServerDependencies = {
   /** PostgreSQL pool for tenant-scoped tools; undefined when not configured. */
   pool?: Pool;
+  /**
+   * Audit sink for tool-invocation events. Production always supplies one;
+   * when absent (tests only) audit emission is skipped.
+   */
+  auditSink?: AuditSink;
 };
+
+/** Builds the audit actor/tenant context from the verified principal. */
+function auditContext(
+  authInfo: AuthInfo | undefined,
+  tool: string,
+): { correlationId: string; tenantId: string; actor: string; tool: string } {
+  return {
+    correlationId: newCorrelationId(),
+    tenantId: tenantFromPrincipal(authInfo),
+    actor: authInfo?.clientId ?? "unknown",
+    tool,
+  };
+}
 
 /**
  * Builds a fresh MCP server instance for one request.
@@ -83,21 +108,27 @@ export function buildServer(
       },
     },
     async () => {
-      const structuredContent = {
-        status: "ok" as const,
-        service: SERVER_NAME,
-        protocol: MCP_PROTOCOL_VERSION,
-      };
-
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify(structuredContent),
-          },
-        ],
-        structuredContent,
-      };
+      const audit = auditContext(authInfo, "get_server_status");
+      let outcome: AuditOutcome = "error";
+      try {
+        const structuredContent = redactStructured({
+          status: "ok" as const,
+          service: SERVER_NAME,
+          protocol: MCP_PROTOCOL_VERSION,
+        });
+        outcome = "ok";
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(structuredContent),
+            },
+          ],
+          structuredContent,
+        };
+      } finally {
+        await emitToolAudit(deps.auditSink, { ...audit, outcome });
+      }
     },
   );
 
@@ -121,21 +152,28 @@ export function buildServer(
         },
       },
       async (args) => {
-        const tenantId = tenantFromPrincipal(authInfo);
-        const structuredContent: ListProjectsOutput =
-          await withTenantTransaction(pool, tenantId, (client) =>
-            listProjects(client, tenantId, args),
+        const audit = auditContext(authInfo, "list_projects");
+        let outcome: AuditOutcome = "error";
+        try {
+          const raw: ListProjectsOutput = await withTenantTransaction(
+            pool,
+            audit.tenantId,
+            (client) => listProjects(client, audit.tenantId, args),
           );
-
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(structuredContent),
-            },
-          ],
-          structuredContent,
-        };
+          const structuredContent = redactStructured(raw);
+          outcome = "ok";
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(structuredContent),
+              },
+            ],
+            structuredContent,
+          };
+        } finally {
+          await emitToolAudit(deps.auditSink, { ...audit, outcome });
+        }
       },
     );
   }
