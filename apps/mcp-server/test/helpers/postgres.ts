@@ -1,4 +1,8 @@
-import { GenericContainer, type StartedTestContainer } from "testcontainers";
+import {
+  GenericContainer,
+  Wait,
+  type StartedTestContainer,
+} from "testcontainers";
 import { Pool } from "pg";
 
 import { runMigrations } from "../../src/db/migrate.js";
@@ -40,6 +44,15 @@ export async function startPostgres(): Promise<PostgresFixture> {
       POSTGRES_HOST_AUTH_METHOD: "trust",
     })
     .withExposedPorts(5432)
+    // Wait for Postgres to finish initdb and accept connections (the message
+    // is logged twice: once by the temporary initdb server, once by the final
+    // one). Without this, the first query can race container readiness on a
+    // cold CI runner.
+    .withWaitStrategy(
+      Wait.forLogMessage("database system is ready to accept connections", 2),
+    )
+    // Allow a generous budget for pulling the image on a cold runner.
+    .withStartupTimeout(120_000)
     .start();
 
   const host = container.getHost();

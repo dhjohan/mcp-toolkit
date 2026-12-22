@@ -98,13 +98,16 @@ describe("list_projects registration gating", () => {
 describeWithDocker("Step 4 database integration", () => {
   let postgres: PostgresFixture;
 
+  // Cold CI runners must pull the Postgres image and wait for readiness, so
+  // give the container fixture a generous budget beyond vitest's 10s default.
   beforeAll(async () => {
     postgres = await startPostgres();
-  });
+  }, 180_000);
 
   afterAll(async () => {
-    await postgres.close();
-  });
+    // Optional-chain: if beforeAll timed out, `postgres` is never assigned.
+    await postgres?.close();
+  }, 30_000);
 
   it("applies migrations idempotently", async () => {
     const pool = createPool(postgres.adminUrl);
