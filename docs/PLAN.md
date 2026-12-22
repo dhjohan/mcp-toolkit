@@ -51,7 +51,7 @@ Commits: `08b397f` (fail-closed config), `2628ba1` (verifier + tenant claims),
 fixes). Merged via PR #4 on 2026-12-21 with CI green (verify, secret scan,
 Trivy, dependency review, CodeQL). See [HANDOFF.md](../HANDOFF.md) for details.
 
-### Step 4 — Read-only business tools ✅ (landing on `feat/step-4-read-only-tools`)
+### Step 4 — Read-only business tools ✅ (merged via PR #6, `4862eda`)
 
 Parameterized repository layer; schema exposure; tenant predicates on every
 query; no caller-supplied SQL; tenant from verified principal only.
@@ -63,10 +63,28 @@ transaction-local `app.tenant_id` pinning, keyset pagination, and the
 read-only `list_projects` tool registered only when `DATABASE_URL` is set
 (fail closed). Integration tests use Testcontainers and are Docker-gated.
 
-### Step 5 — Guardrails ⬜
+### Step 5 — Guardrails 🔶 (redaction + audit landed on `feat/step-5-guardrails`; rate limiter deferred)
 
-Redactor (secrets, PII), entropy/HMAC handling, rate limiter (Valkey-backed
-buckets are fine here), audit sink, fail-closed behavior everywhere.
+Redactor (secrets, PII), entropy handling, audit sink, fail-closed behavior.
+
+Delivered so far:
+
+- **Redactor** (`src/redact/`): secret patterns (JWT, bearer/basic auth,
+  connection strings, private keys, GitHub/Stripe/AWS/Google/Slack tokens) and
+  PII patterns (email, IPv4), applied recursively to tool output before it
+  reaches a model. Fail-closed: an unredactable string becomes the placeholder,
+  never the raw content. Patterns are bounded (ReDoS-safe) and deliberately
+  conservative so opaque UUIDs, timestamps, and pagination cursors are never
+  corrupted. Credit-card/phone/national-ID patterns are excluded from the
+  default set (false-positive risk against identifiers) pending configuration.
+- **Audit sink** (`src/audit/`): structured, identifier-only audit events
+  (never arguments/results/tokens) emitted per tool call with an ok/error
+  outcome; fail-closed on sink error. Default sink writes JSON lines to stderr.
+- **Correlation IDs** (`src/observability/`): 128-bit CSPRNG identifiers
+  (UUIDv4 rejected — only 122 bits) for audit/log cross-referencing.
+
+Deferred to **Step 5b**: the Valkey-backed rate limiter (needs new
+infrastructure/dependency; kept as its own slice per the small-PR rule).
 
 ### Step 6 — HITL write path ⬜
 
