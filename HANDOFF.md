@@ -1,15 +1,16 @@
 # MCP Guard — Handoff for Future Agents
 
-**Updated:** 2026-12-22 · **Branch:** `main` @ `3a8a55b` (Steps 1–5 and 5b merged; this refresh rides the `sec/step-5-injection-hardening` PR)
+**Updated:** 2026-12-22 · **Branch:** `main` @ `cdfef67` (Steps 1–5 and 5b merged; Step 6 started; this refresh rides the `feat/step-6-canonical-hash` PR)
 **Read first:** [AGENTS.md](AGENTS.md) (binding rules), [docs/PLAN.md](docs/PLAN.md) (canonical plan), [ARCHITECTURE.md](ARCHITECTURE.md) (structure & invariants), [docs/PROTOCOL.md](docs/PROTOCOL.md) (wire contract)
 
 ## Where things stand
 
-MCP Guard is a security-first MCP server built in steps. Steps 1–5 are merged
-to `main` (Step 5 guardrails via PR #8, rate limiter via PR #10, docs
-amendment via PR #9), and this PR closes the last Step 5 item: Unicode
-stripping and `<untrusted_data>` framing of free-text tool output. Steps 6–8
-(HITL writes, durable audit, hardening) have not started.
+MCP Guard is a security-first MCP server built in steps. Steps 1–5 are fully
+merged to `main` (guardrails via PR #8, rate limiter via PR #10, docs
+amendment via PR #9, Unicode stripping + `<untrusted_data>` framing via PR
+#11). Step 6 (HITL write path) has started with the shared JCS
+canonicalization module on `feat/step-6-canonical-hash`. Steps 7–8 (durable
+audit, hardening) have not started.
 
 ### Branch / merge state
 
@@ -24,7 +25,8 @@ stripping and `<untrusted_data>` framing of free-text tool output. Steps 6–8
 | `feat/step-5-guardrails`         | Step 5 — redactor, audit sink, correlation IDs, fail-closed tool output                                         | Merged via PR #8 (`9b7fb2f`)  |
 | `docs/plan-amendment-hitl-audit` | PLAN amendment (2026-12-21 blueprint review) + state refresh                                                    | Merged via PR #9 (`c214e32`)  |
 | `feat/step-5b-rate-limit`        | Step 5b — Valkey rate limiter, HTTP gate, audit events, Testcontainers                                          | Merged via PR #10 (`3a8a55b`) |
-| `sec/step-5-injection-hardening` | Unicode stripping + `<untrusted_data>` framing of free-text tool output                                         | **This branch; open PR #11**  |
+| `sec/step-5-injection-hardening` | Unicode stripping + `<untrusted_data>` framing of free-text tool output                                         | Merged via PR #11 (`cdfef67`) |
+| `feat/step-6-canonical-hash`     | Step 6 slice 1 — RFC 8785 JCS canonicalization + `canonicalArgsHash`                                            | **This branch; open PR #12**  |
 
 ### What works today (on `main`)
 
@@ -153,8 +155,8 @@ Docker-gated database tests.
 
 ## Immediate next steps
 
-1. Step 6 — HITL write path per the amended plan: JCS canonical hashing, Phase A dry-run, Phase B MRTR/Ed25519 approval, Phase C verified execution with receipts and TOCTOU re-check.
-2. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it (Step 5 is flipped in this PR).
+1. Step 6 remaining slices (amended plan): `proposals`/`execution_receipts` migrations; Phase A dry-run preview; Phase B MRTR + Ed25519 approval (SoD, CSRF, scopes); Phase C verified execution with receipts and TOCTOU re-check; concurrent replay tests.
+2. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it (Step 5 was flipped in PR #11).
 
 ## Resolved decisions
 
@@ -163,4 +165,5 @@ Docker-gated database tests.
 - **Step 5 guardrails (merged, PR #8):** in-repo redactor (no logging/redaction library dependency) with a conservative default pattern set; fail-closed; correlation IDs via 128-bit CSPRNG (not UUIDv4, which is only 122 bits).
 - **Step 5 rate limiter (merged, PR #10):** Valkey-backed token bucket (atomic Lua) keyed from verified claims, HTTP `429`/`503` with `Retry-After`, `rate_limited`/`error` audit events; disabled when `VALKEY_URL` is unset.
 - **Step 5 untrusted-output hardening (PR #11):** full invisible-format strip including ZWJ/ZWNJ (security boundary over cosmetic script/emoji fidelity), framing with every angle bracket escaped, stripping before redaction.
-- **Docs:** PLAN/ARCHITECTURE/HANDOFF landed via PR #5; the Step 3 verification-fix commit merged via PR #4; the 2026-12-21 PLAN amendment merged via PR #9; this refresh rides `sec/step-5-injection-hardening`.
+- **Step 6 canonical hashing (PR #12):** in-repo RFC 8785 implementation (no dependency); I-JSON-only input rejected with `CanonicalizationError`; `canonicalArgsHash = SHA256(JCS({ tenantId, toolName, args }))` shared with the future audit chain.
+- **Docs:** PLAN/ARCHITECTURE/HANDOFF landed via PR #5; the Step 3 verification-fix commit merged via PR #4; the 2026-12-21 PLAN amendment merged via PR #9; the Step 5 close-out refresh merged via PR #11; this refresh rides `feat/step-6-canonical-hash`.
