@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { Pool } from "pg";
@@ -8,12 +10,22 @@ import {
   type AuditOutcome,
   type AuditSink,
 } from "./audit/audit.js";
-import { hasScope, tenantFromPrincipal } from "./auth/principal.js";
+import {
+  hasScope,
+  tenantFromPrincipal,
+  userIdFromPrincipal,
+} from "./auth/principal.js";
+import { canonicalArgsHash } from "./canonical/jcs.js";
+import { dryRunInTenantTransaction } from "./db/dryrun.js";
 import { withTenantTransaction } from "./db/pool.js";
+import { createProposal } from "./db/proposals.js";
 import {
   listProjects,
   listProjectsInputSchema,
+  updateProjectStatus,
+  updateProjectStatusInputSchema,
   type ListProjectsOutput,
+  type ProjectPreviewRow,
 } from "./db/projects.js";
 import { newCorrelationId } from "./observability/correlation.js";
 import { redactStructured } from "./redact/redact.js";
@@ -44,6 +56,23 @@ const listProjectsOutputSchema = z.object({
   nextCursor: z.string().optional(),
 });
 
+const projectPreviewSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+});
+
+const proposalOutputSchema = z.object({
+  status: z.literal("APPROVAL_REQUIRED"),
+  proposalId: z.string(),
+  expiresAt: z.string(),
+  preview: z.object({
+    before: projectPreviewSchema.nullable(),
+    after: projectPreviewSchema.nullable(),
+    affectedRows: z.number().int(),
+  }),
+});
+
 /** Per-request services a tool may need. Absent means the feature is off. */
 export type ServerDependencies = {
   /** PostgreSQL pool for tenant-scoped tools; undefined when not configured. */
@@ -54,6 +83,23 @@ export type ServerDependencies = {
    */
   auditSink?: AuditSink;
 };
+
+/**
+ * Frames the free-text columns of a preview row as untrusted data, exactly
+ * like `list_projects` does for its output. `id` is opaque and left as-is.
+ */
+function frameProjectRow(
+  row: ProjectPreviewRow | null,
+): ProjectPreviewRow | null {
+  if (!row) {
+    return null;
+  }
+  return {
+    ...row,
+    name: frameUntrustedData(row.name),
+    status: frameUntrustedData(row.status),
+  };
+}
 
 /** Builds the audit actor/tenant context from the verified principal. */
 function auditContext(
@@ -178,6 +224,87 @@ export function buildServer(
           };
           const structuredContent = redactStructured(
             sanitizeStructured(framed),
+          );
+          outcome = "ok";
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(structuredContent),
+              },
+            ],
+            structuredContent,
+          };
+        } finally {
+          await emitToolAudit(deps.auditSink, { ...audit, outcome });
+        }
+      },
+    );
+
+    server.registerTool(
+      "update_project_status",
+      {
+        title: "Update project status",
+        description:
+          "Preview a project status change and create an approval proposal. Never modifies data: the change is only applied after an approver accepts the proposal.",
+        inputSchema: updateProjectStatusInputSchema,
+        outputSchema: proposalOutputSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+        },
+      },
+      async (args) => {
+        const audit = auditContext(authInfo, "update_project_status");
+        let outcome: AuditOutcome = "error";
+        try {
+          // Phase A: the real queries inside a transaction that is always
+          // rolled back, so the preview is exact but has no side effects.
+          const preview = await dryRunInTenantTransaction(
+            pool,
+            audit.tenantId,
+            (client) => updateProjectStatus(client, audit.tenantId, args),
+          );
+          if (preview.affectedRows === 0) {
+            throw new Error("Project not found for this tenant");
+          }
+
+          // Persist the proposal only after the preview is discarded. The
+          // hash binds tenant, tool, and arguments; the nonce is one-time.
+          const proposal = await withTenantTransaction(
+            pool,
+            audit.tenantId,
+            (client) =>
+              createProposal(client, {
+                tenantId: audit.tenantId,
+                requesterUserId: userIdFromPrincipal(authInfo),
+                requesterClientId: authInfo?.clientId ?? "unknown",
+                toolName: "update_project_status",
+                canonicalArgsHash: canonicalArgsHash({
+                  tenantId: audit.tenantId,
+                  toolName: "update_project_status",
+                  args,
+                }),
+                args,
+                beforePreview: preview.before,
+                afterPreview: preview.after,
+                affectedRows: preview.affectedRows,
+                nonce: randomBytes(16).toString("hex"),
+              }),
+          );
+
+          const structuredContent = redactStructured(
+            sanitizeStructured({
+              status: "APPROVAL_REQUIRED" as const,
+              proposalId: proposal.id,
+              expiresAt: proposal.expiresAt.toISOString(),
+              preview: {
+                before: frameProjectRow(preview.before),
+                after: frameProjectRow(preview.after),
+                affectedRows: preview.affectedRows,
+              },
+            }),
           );
           outcome = "ok";
           return {

@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPool, withTenantTransaction } from "../src/db/pool.js";
 import { runMigrations } from "../src/db/migrate.js";
-import { listProjects } from "../src/db/projects.js";
+import { dryRunInTenantTransaction } from "../src/db/dryrun.js";
+import { listProjects, updateProjectStatus } from "../src/db/projects.js";
 import {
   UNTRUSTED_DATA_CLOSE,
   UNTRUSTED_DATA_OPEN,
@@ -58,6 +59,7 @@ describe("list_projects registration gating", () => {
       const names = body.result?.tools.map((tool) => tool.name) ?? [];
       expect(names).toContain("get_server_status");
       expect(names).not.toContain("list_projects");
+      expect(names).not.toContain("update_project_status");
     } finally {
       await server.close();
     }
@@ -76,6 +78,7 @@ describe("list_projects registration gating", () => {
 
       const names = body.result?.tools.map((tool) => tool.name) ?? [];
       expect(names).toContain("list_projects");
+      expect(names).toContain("update_project_status");
     } finally {
       await server.close();
     }
@@ -476,6 +479,126 @@ describeWithDocker("PostgreSQL integration", () => {
       ).rejects.toThrow(/append-only/);
     } finally {
       await pool.end();
+      await admin.end();
+    }
+  });
+
+  it("previews a mutation without persisting it", async () => {
+    const pool = createPool(postgres.appUrl);
+    try {
+      const target = await withTenantTransaction(
+        pool,
+        postgres.tenantA,
+        (client) =>
+          client.query<{ id: string; status: string }>(
+            "SELECT id, status FROM projects WHERE name = 'Atlas'",
+          ),
+      );
+      const project = target.rows[0];
+      if (!project) {
+        throw new Error("Seed project Atlas is missing");
+      }
+
+      const preview = await dryRunInTenantTransaction(
+        pool,
+        postgres.tenantA,
+        (client) =>
+          updateProjectStatus(client, postgres.tenantA, {
+            projectId: project.id,
+            status: "archived",
+          }),
+      );
+      expect(preview.before?.status).toBe("active");
+      expect(preview.after?.status).toBe("archived");
+      expect(preview.affectedRows).toBe(1);
+
+      // The update was rolled back: the row is untouched.
+      const after = await withTenantTransaction(
+        pool,
+        postgres.tenantA,
+        (client) =>
+          client.query<{ status: string }>(
+            "SELECT status FROM projects WHERE id = $1",
+            [project.id],
+          ),
+      );
+      expect(after.rows[0]?.status).toBe("active");
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("creates a pending proposal without changing data end to end", async () => {
+    const admin = createPool(postgres.adminUrl);
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    try {
+      const token = await issuer.sign({ tenant_id: postgres.tenantA });
+      const target = await admin.query<{ id: string; status: string }>(
+        "SELECT id, status FROM projects WHERE tenant_id = $1 AND name = 'Beacon'",
+        [postgres.tenantA],
+      );
+      const project = target.rows[0];
+      if (!project) {
+        throw new Error("Seed project Beacon is missing");
+      }
+
+      const result = await postModernMcp<{
+        structuredContent?: {
+          status: string;
+          proposalId: string;
+          expiresAt: string;
+          preview: {
+            before: { name: string; status: string } | null;
+            after: { status: string } | null;
+            affectedRows: number;
+          };
+        };
+      }>(
+        server.baseUrl,
+        "tools/call",
+        {
+          name: "update_project_status",
+          arguments: { projectId: project.id, status: "active" },
+        },
+        { token },
+      );
+
+      const output = result.body.result?.structuredContent;
+      expect(result.body.error).toBeUndefined();
+      expect(output?.status).toBe("APPROVAL_REQUIRED");
+      expect(output?.proposalId).toMatch(/^[0-9a-f-]{36}$/);
+      // Free-text DB fields are framed like list_projects output.
+      expect(output?.preview.before?.name).toBe(
+        `${UNTRUSTED_DATA_OPEN}Beacon${UNTRUSTED_DATA_CLOSE}`,
+      );
+      expect(output?.preview.after?.status).toBe(
+        `${UNTRUSTED_DATA_OPEN}active${UNTRUSTED_DATA_CLOSE}`,
+      );
+      expect(output?.preview.affectedRows).toBe(1);
+
+      // Nothing was written to the business table.
+      const unchanged = await admin.query<{ status: string }>(
+        "SELECT status FROM projects WHERE id = $1",
+        [project.id],
+      );
+      expect(unchanged.rows[0]?.status).toBe(project.status);
+
+      // The proposal is persisted as PENDING with a roughly 5 minute TTL.
+      const proposal = await admin.query<{
+        status: string;
+        ttl_ok: boolean;
+      }>(
+        `SELECT status, expires_at BETWEEN now() + interval '4 minutes'
+                                       AND now() + interval '6 minutes' AS ttl_ok
+           FROM proposals WHERE id = $1`,
+        [output?.proposalId],
+      );
+      expect(proposal.rows[0]).toEqual({ status: "PENDING", ttl_ok: true });
+    } finally {
+      await server.close();
       await admin.end();
     }
   });
