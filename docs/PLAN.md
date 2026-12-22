@@ -18,6 +18,8 @@ well-tested, benchmarked, publicly documented portfolio piece.
 - Tenant identity comes from verified tokens only — never from tool arguments or client-supplied headers alone.
 - Authorization enforced at both discovery/filtering time and invocation time.
 - PostgreSQL is authoritative for proposal state and execution receipts; Valkey is an accelerator/fence only.
+- Human-approval credentials never enter model context. MRTR `requestState` is attacker-controlled: integrity-protected (HMAC/AEAD), bound to principal, tenant, proposal, and canonical argument hash, and short-lived. Approval URLs never contain credentials.
+- One-time execution is decided by PostgreSQL state transitions and receipts; Valkey `GETDEL` is a fence/accelerator only, never the correctness boundary.
 - Redaction of secrets/PII happens before any output reaches a model or a log.
 - Audit implementation details stay append-only and tamper-evident.
 - The HTTP server binds to `127.0.0.1` until the OAuth resource-server milestone is merged and reviewed.
@@ -83,27 +85,110 @@ Delivered so far:
 - **Correlation IDs** (`src/observability/`): 128-bit CSPRNG identifiers
   (UUIDv4 rejected — only 122 bits) for audit/log cross-referencing.
 
+Remaining in Step 5 (before 5b closes): zero-width/bidi Unicode stripping and
+`<untrusted_data>` framing for free-text DB fields (indirect prompt-injection
+mitigation), on top of the existing conservative pattern set.
+
 Deferred to **Step 5b**: the Valkey-backed rate limiter (needs new
 infrastructure/dependency; kept as its own slice per the small-PR rule).
+Design: atomic Lua token bucket, keyed `rl:{tenantId}:{userId}:{tier}` from the
+verified principal (never from client headers alone); `429` + `Retry-After` on
+exceed; `RATE_LIMITED` audit events. New dependencies must clear the
+supply-chain bar in AGENTS.md and be pinned exactly.
 
 ### Step 6 — HITL write path ⬜
 
-Transactional dry-run (rollback-only), proposal storage in PostgreSQL with
-row locking, MRTR/fallback approval, argument-bound one-time approvals,
-execution receipts with unique proposal ID, stale-preview detection
-(TOCTOU close), concurrent replay tests.
+Two-phase approval for mutating tools, with the modern MRTR flow as primary and
+an argument-bound Ed25519 token as the legacy fallback.
+
+**Canonical hashing (shared module):** RFC 8785 JCS canonical JSON →
+`canonicalArgsHash = SHA256(canonical({ tenantId, toolName, args }))`. One
+canonicalization scheme for the whole repo (args hash and audit chain).
+
+**Phase A — dry-run preview:** inside `BEGIN` with `SET LOCAL lock_timeout` /
+`statement_timeout` and the transaction-local `app.tenant_id`; snapshot `before`
+rows, execute the mutation `RETURNING *`, capture `after` rows/count, then
+`ROLLBACK` (no side effects). Note in an ADR that `nextval` sequences do not
+roll back. Persist the proposal (UUIDv7, `TTL = 300s`, blast radius, nonce,
+`PENDING`).
+
+**Phase B — out-of-band approval:**
+
+- _MRTR-native (2026-07-28):_ respond `resultType: "input_required"` with a
+  URL-mode `inputRequests` entry pointing at the approval console.
+  `requestState` is HMAC-SHA256 over `{ proposalId, userId, tenantId, canonicalArgsHash, exp }`
+  and expires quickly. Zero approval credentials enter LLM context. No caching
+  hints on `input_required` results; MRTR-retry results are never cached.
+- _Fallback (non-MRTR clients):_ structured `{ status: "APPROVAL_REQUIRED", summary, approvalUrl }`;
+  the approver mints an Ed25519 `approvalToken` bound to
+  `(proposalId, requester, tenant, toolName, canonicalArgsHash, nonce, exp)` for
+  copy/paste clients only.
+- Approval endpoint requires the `ops_approver` role, matching `tenant_id`, and
+  **separation of duties** (`approverId !== requestedByUserId`, enforced by
+  default; any demo override is loud and audited). Console `POST`s require
+  SameSite cookies plus an Origin check (CSRF). Approval URLs never carry
+  credentials.
+
+**Phase C — verified execution:** verify HMAC/Ed25519, recompute
+`canonicalArgsHash` and require an exact match (blocks argument bait-and-switch),
+then close the TOCTOU gap: re-read locked rows, compare row versions against the
+approved preview, detect newly matching rows, and abort with `STALE_PROPOSAL` on
+any drift. Single-use is enforced by the PostgreSQL proposal state transition
+(`PENDING → EXECUTED` under row lock) plus an execution receipt with a unique
+`proposal_id`, inserted in the same business transaction. Valkey `GETDEL` of the
+nonce is a fence/accelerator only. A retry after proposal expiry re-proposes
+(fresh `input_required`) rather than hard-erroring.
+
+**Scope model:** extend `scopes_supported` to `mcp:read`, `mcp:write`,
+`mcp:approve`, `mcp:audit`; under-scoped tokens get `403` with
+`error="insufficient_scope"` + required `scope` (RFC 6750 §3.1). All of this is
+wire behavior: `docs/PROTOCOL.md` and the contract tests land in the same commit.
+
+**Exit criteria:** dry-run leaves the DB unchanged; an argument swap fails the
+hash check; a replay fails the single-use check; concurrent replay tests (N×
+parallel identical approvals — exactly one executes) pass; MRTR and fallback
+round-trips both complete with no credential exposed to the model.
 
 ### Step 7 — Audit and console ⬜
 
-Append-only hash-chained audit events, verification endpoint, approvals/audit
-console. Document the superuser limitation of hash-chain tamper-evidence;
-consider signed chain-head checkpoints as an enhancement.
+**Ledger (`audit_events`), in the same database as business data** (separate
+schema + grants) so the receipt, audit row, and mutation share one transaction;
+a separate control-plane database is rejected unless an ADR justifies the
+cross-DB consistency model.
+
+Columns: `seq_id BIGSERIAL PK`, `event_id UUID`, `occurred_at_us BIGINT` (UTC
+epoch microseconds — no `TIMESTAMPTZ` formatting drift), `tenant_id`,
+`actor_user_id`, `client_id`, `tool_name`, `sanitized_args JSONB` (redacted
+pre-insert), `policy_decision`, `redacted_count`, `proposal_id`, `approver_id`,
+`latency_ms`, `prev_hash TEXT UNIQUE NOT NULL`, `row_hash TEXT NOT NULL`.
+
+**Immutability:** `REVOKE UPDATE, DELETE, TRUNCATE` from the app role **plus** a
+`BEFORE UPDATE OR DELETE` row trigger **and** a `BEFORE TRUNCATE` statement
+trigger (row triggers alone do not block `TRUNCATE`).
+
+**Fork-proof chain:** serialize inserts with `pg_advisory_xact_lock(...)`, read
+the tip hash (genesis `'0'.repeat(64)`), and hash canonical fields with the same
+JCS encoder used for `canonicalArgsHash`. `UNIQUE(prev_hash)` rejects forks.
+
+**Verification:** `GET /api/audit/verify` streams rows by `seq_id ASC` and
+returns `{ valid, totalVerified, brokenAtSeqId }`. Document that the chain is
+tamper-_evident_, not superuser-proof; signed chain-head checkpoints are a
+considered enhancement.
+
+**Console:** approvals (diff viewer, blast radius, TTL, approve/reject) and
+audit (filterable log + "Verify Chain Integrity") views, minimal by design.
 
 ### Step 8 — Hardening and packaging ⬜
 
 Testcontainers-based integration tests, k6 benchmarks (baseline and guarded
 p50/p95/p99, machine/runtime details, exact command and dataset), CI gates,
 Trivy, ADRs, benchmark report, runnable demo. No unmeasured p95 claims.
+
+Benchmarks report two numbers separately at the target load: in-process +
+Valkey guardrail overhead vs. full end-to-end latency including the Postgres
+audit write. The 300–500 req/s figure is a target, never a claim. Publish
+machine/runtime details, the exact command, and the dataset. All new tests build
+requests through `test/helpers/mcp-http.ts` and the OIDC fixtures.
 
 ## Review gates
 
@@ -122,6 +207,29 @@ Trivy, ADRs, benchmark report, runnable demo. No unmeasured p95 claims.
 - MCP sessions (`Mcp-Session-Id`), HTTP+SSE transport, server-initiated streams.
 - Any mutation approval UI before Step 6 lands.
 - Signing/attesting builds; SLSA-style supply-chain levels (later milestone).
+
+## Deferred from the 2026-12-21 revised blueprint (record, do not re-litigate)
+
+The 2026-12-21 "mcp-guard" blueprint review was folded into Steps 5–8 above.
+Deliberately **not** adopted, to keep this plan a reuse of the existing repo:
+
+- A second demo domain (customers/incident tickets) — this repo's domain is
+  `tenants`/`projects`; mutation tools extend it.
+- A two-database split (`target_ops_db` + `mcp_control_plane`) — breaks
+  same-transaction receipts; one DB with separate schemas/grants instead.
+- A `packages/shared` + separate `approval-console` app restructure — the
+  console stays a minimal Step 7 surface inside the existing workspace.
+- A four-week phase timeline — steps and review gates remain the unit of work.
+- Unverified provider-default claims (Keycloak PKCE/RFC 9207 defaults,
+  "MCP Inspector v2") — verify empirically in the slice that needs them; never
+  bake unverified defaults into docs.
+- `host: '0.0.0.0'` — the server stays loopback-only; any Docker in-container
+  binding requires loopback-only host port mapping and a separately reviewed
+  change.
+
+Already covered by merged work and not re-listed: RFC 9207 vs RFC 7519/9068
+terminology (PLAN_REVIEW §2), header/body cross-checks (`HeaderMismatch`
+`-32020`, Step 2), `FORCE ROW LEVEL SECURITY` (Step 4).
 
 ## Change control for this plan
 
