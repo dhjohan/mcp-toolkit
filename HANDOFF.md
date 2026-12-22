@@ -1,47 +1,51 @@
 # MCP Guard — Handoff for Future Agents
 
-**Written:** 2026-12-21 · **Branch:** `feat/step-4-read-only-tools` (off `main` after PR #5)
+**Written:** 2026-12-22 · **Branch:** `feat/step-5-guardrails` (off `main` after PR #6)
 **Read first:** [AGENTS.md](AGENTS.md) (binding rules), [docs/PLAN.md](docs/PLAN.md) (canonical plan), [ARCHITECTURE.md](ARCHITECTURE.md) (structure & invariants), [docs/PROTOCOL.md](docs/PROTOCOL.md) (wire contract)
 
 ## Where things stand
 
-MCP Guard is a security-first MCP server built in steps. Steps 1–3 are merged
-to `main`; Step 4 (read-only business tools) is implemented on
-`feat/step-4-read-only-tools` and pending merge. Steps 5–8 (guardrails, HITL
-writes, audit, hardening) have not started.
+MCP Guard is a security-first MCP server built in steps. Steps 1–4 are merged
+to `main`; Step 5 (guardrails: redaction + audit sink + correlation IDs) is
+implemented on `feat/step-5-guardrails` and pending merge, with the Valkey rate
+limiter deferred to a Step 5b slice. Steps 6–8 (HITL writes, durable audit,
+hardening) have not started.
 
 ### Branch / merge state
 
-| Ref                              | Contents                                                                                    | Status                         |
-| -------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------ |
-| `main`                           | Governance + walking skeleton + protocol hardening + auth wall + docs; up to date on origin | Merged; current                |
-| `feat/step-1-walking-skeleton`   | Step 1 — merged via PR #2 (`041f18b`)                                                       | Merged                         |
-| `feat/step-2-protocol-hardening` | Step 2 — merged via PR #3 (`9fd027e`)                                                       | Merged                         |
-| `feat/step-3-auth-wall`          | Step 3 — auth wall; merged via PR #4 (`b97d478`)                                            | Merged                         |
-| `docs/plan-architecture-handoff` | PLAN/ARCHITECTURE/HANDOFF + staleness fixes; merged via PR #5                               | Merged                         |
-| `feat/step-4-read-only-tools`    | Step 4 — PostgreSQL data layer, `list_projects` tool, migrations, Testcontainers tests      | **This branch; pending merge** |
+| Ref                              | Contents                                                                                                        | Status                         |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `main`                           | Governance + walking skeleton + protocol hardening + auth wall + docs + read-only tools; up to date on origin   | Merged; current                |
+| `feat/step-1-walking-skeleton`   | Step 1 — merged via PR #2 (`041f18b`)                                                                           | Merged                         |
+| `feat/step-2-protocol-hardening` | Step 2 — merged via PR #3 (`9fd027e`)                                                                           | Merged                         |
+| `feat/step-3-auth-wall`          | Step 3 — auth wall; merged via PR #4 (`b97d478`)                                                                | Merged                         |
+| `docs/plan-architecture-handoff` | PLAN/ARCHITECTURE/HANDOFF + staleness fixes; merged via PR #5                                                   | Merged                         |
+| `feat/step-4-read-only-tools`    | Step 4 — PostgreSQL data layer, `list_projects`, migrations, Testcontainers tests; merged via PR #6 (`4862eda`) | Merged                         |
+| `feat/step-5-guardrails`         | Step 5 — redactor, audit sink, correlation IDs, fail-closed tool output                                         | **This branch; pending merge** |
 
-### What works today (on `feat/step-4-read-only-tools`)
+### What works today (on `feat/step-5-guardrails`)
 
-Everything on `main`, plus:
+Everything on `main` (Steps 1–4), plus:
 
-- PostgreSQL data layer (`pg`): idempotent, advisory-locked `.sql` migrations
-  (`db:migrate`), synthetic demo seed (`db:seed`), `tenants` + `projects` schema.
-- Tenant isolation, defense in depth: row-level security on `projects` keyed to
-  a transaction-local `app.tenant_id` GUC **plus** an explicit
-  `WHERE tenant_id = $1` predicate in the repository. Each layer is
-  independently tested (RLS-only raw query; predicate-only under a superuser).
-- Read-only tool `list_projects`: parameterized queries only, keyset
-  pagination, tenant read solely from the verified principal. Registered **only**
-  when `DATABASE_URL` is set and the caller holds the required scope (fail
-  closed otherwise).
-- Local dev database via `docker-compose.yml` (Postgres 16, trust auth, local
-  only).
+- **Redaction** (`src/redact/`): every tool result is run through
+  `redactStructured` before it reaches a model — secret patterns (JWT, bearer/
+  basic auth, credential-bearing connection strings, private keys,
+  GitHub/Stripe/AWS/Google/Slack tokens) and PII (email, IPv4) become
+  `[REDACTED]`. Fail-closed; ReDoS-safe; conservative so UUIDs/timestamps/
+  pagination cursors are never corrupted.
+- **Audit sink** (`src/audit/`): identifier-only `AuditEvent` per tool call
+  (correlation id, tenant, actor, tool, ok/error) — never arguments/results/
+  tokens — through an injectable sink; default writes JSON lines to stderr and
+  rejects on write error (fail closed).
+- **Correlation IDs** (`src/observability/`): 128-bit CSPRNG identifiers
+  (UUIDv4 rejected — 122 bits).
+- No new runtime dependencies in Step 5 (in-repo modules on `node:crypto` /
+  `node:stream`).
 
 ### What does NOT exist yet
 
-- Valkey, rate limiting, redaction, audit sink, HITL approvals, receipts,
-  stale-check (Steps 5–7).
+- Rate limiting (Valkey) — deferred to Step 5b; HITL approvals, receipts,
+  stale-check (Step 6); the durable hash-chained audit ledger (Step 7).
 - Mutating tools; `proposals`/`execution_receipts`/`audit_events` tables are
   planned but not implemented (see ARCHITECTURE.md §6).
 - Production deployment; the server binds to `127.0.0.1` by design.
@@ -117,6 +121,20 @@ Keycloak needed. Modern/legacy request plumbing lives in
 - Merging a PR with GitHub's squash button rewrites history: a later
   `git rebase origin/main` replays the _original_ pre-squash commits and
   conflicts. Use `git rebase --onto origin/main <last-base-commit>` or cherry-pick.
+- **Redaction is deliberately conservative.** Credit-card, phone, and
+  national-ID patterns are NOT in the default set because digit-group patterns
+  false-positive against the opaque UUIDs and timestamps in tool output (a UUID
+  fragment can pass a Luhn check). Do not add them without tuning against real
+  data and guarding `test/redact.test.ts`'s "no false positives" cases. The
+  pagination cursor is base64url and must survive redaction untouched — there is
+  a test for exactly that.
+- **Audit events go to stderr** (JSON lines). Test output therefore contains
+  `{"kind":"audit",...}` noise; that is expected, not a leak. Events carry only
+  opaque identifiers + outcome — never arguments, results, or tokens. Keep it
+  that way; the sink is injectable via `startTestServer({ auditSink })`.
+- **Step 5 added no runtime dependencies.** Redaction/audit/correlation are
+  in-repo modules on `node:crypto` / `node:stream`. Keep it that way unless a
+  dependency clears the supply-chain bar.
 
 ## Definition of done (per change)
 
@@ -128,12 +146,15 @@ Docker-gated database tests.
 
 ## Immediate next steps
 
-1. Get `feat/step-4-read-only-tools` reviewed; confirm CI ran the database tests; merge into `main`.
-2. Step 5 — guardrails: redactor (secrets/PII), entropy/HMAC handling, rate limiter, audit sink, fail-closed behavior everywhere. Decide the logging/redaction library in-PR with an exact pin.
-3. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it.
+1. Get `feat/step-5-guardrails` reviewed and merged into `main`.
+2. Step 5b — Valkey-backed rate limiter (per tenant+tool, fail-closed on backend error). This is the deferred half of Step 5; it adds `ioredis` (or similar) and a Valkey Testcontainer, so keep it its own slice.
+3. Step 6 — HITL write path: transactional dry-run, `proposals` + `execution_receipts`, MRTR/fallback approval, argument-bound one-time approvals, stale-preview (TOCTOU) detection, concurrent replay tests.
+4. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it.
 
-## Resolved decisions (2026-12-21)
+## Resolved decisions
 
-- **Step 4 datastore (implemented):** PostgreSQL via `node-postgres` (`pg@8.23.1`), plain numbered `.sql` migrations applied by an in-repo advisory-locked runner, RLS **plus** explicit `WHERE tenant_id = $1` predicates, transaction-local `app.tenant_id`. Tests use Testcontainers (`11.14.0`) with a real PostgreSQL and a restricted non-superuser app role. Migrations live at `apps/mcp-server/migrations/`.
+- **Step 4 datastore (implemented, PR #6):** PostgreSQL via `node-postgres` (`pg@8.23.1`), plain numbered `.sql` migrations applied by an in-repo advisory-locked runner, RLS **plus** explicit `WHERE tenant_id = $1` predicates, transaction-local `app.tenant_id`. Tests use Testcontainers (`11.14.0`) with a real PostgreSQL and a restricted non-superuser app role. Migrations live at `apps/mcp-server/migrations/`.
 - **Demo domain (implemented):** synthetic `projects` table seeded with two demo tenants to prove tenant isolation end-to-end.
+- **Step 5 redaction (this branch):** in-repo redactor (no logging/redaction library dependency) with a conservative default pattern set; fail-closed; correlation IDs via 128-bit CSPRNG (not UUIDv4, which is only 122 bits).
+- **Step 5 rate limiter (deferred):** Valkey-backed limiting moves to Step 5b rather than blocking the redaction/audit slice.
 - **Docs:** PLAN/ARCHITECTURE/HANDOFF landed via PR #5; the Step 3 verification-fix commit merged via PR #4.

@@ -1,6 +1,6 @@
 # MCP Guard
 
-A security-first toolkit for building and evaluating Model Context Protocol (MCP) servers and clients. The repository currently contains Steps 1–4: a modern, stateless MCP server with read-only tools behind an OAuth 2.1 resource-server wall — Keycloak-verified bearer tokens, tenant-claim extraction, and scope-filtered tool registration — plus the first tenant-isolated data tool backed by PostgreSQL row-level security. It does **not** yet include redaction, mutating tools, approval flows, or audit logging.
+A security-first toolkit for building and evaluating Model Context Protocol (MCP) servers and clients. The repository currently contains Steps 1–5: a modern, stateless MCP server with read-only tools behind an OAuth 2.1 resource-server wall — Keycloak-verified bearer tokens, tenant-claim extraction, and scope-filtered tool registration — plus tenant-isolated data access (PostgreSQL row-level security) and guardrails (output redaction, audit events, correlation IDs). It does **not** yet include rate limiting, mutating tools, approval flows, or a durable audit ledger.
 
 ## Planned scope
 
@@ -23,6 +23,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the implementation plan and sequencing, and
 - Tenant identity extracted from a verified token claim; never from arguments or headers
 - Scope-filtered tool registration at both discovery and invocation time
 - Tenant-isolated PostgreSQL data access: row-level security plus explicit tenant predicates, parameterized queries only, keyset pagination
+- Guardrails: secret/PII redaction applied to tool output before it reaches a model, identifier-only audit events, and 128-bit correlation IDs — all fail-closed
 - RFC 9728 protected-resource metadata (path-aware) for client discovery
 - JSON response mode by default for deterministic clients and tests; SSE opt-in via `MCP_RESPONSE_MODE=sse`
 - Localhost-only operation for local development
