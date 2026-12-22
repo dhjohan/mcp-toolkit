@@ -78,6 +78,25 @@ describe("list_projects registration gating", () => {
 
       const names = body.result?.tools.map((tool) => tool.name) ?? [];
       expect(names).toContain("list_projects");
+      // The write-path tool needs mcp:write, which this token lacks.
+      expect(names).not.toContain("update_project_status");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("registers the write-path tool only with mcp:write", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: UNUSED_DATABASE_URL,
+    });
+    try {
+      const token = await issuer.sign({ scope: "mcp:read mcp:write" });
+      const { body } = await postModernMcp<{
+        tools: Array<{ name: string }>;
+      }>(server.baseUrl, "tools/list", {}, { token });
+
+      const names = body.result?.tools.map((tool) => tool.name) ?? [];
       expect(names).toContain("update_project_status");
     } finally {
       await server.close();
@@ -535,7 +554,11 @@ describeWithDocker("PostgreSQL integration", () => {
       databaseUrl: postgres.appUrl,
     });
     try {
-      const token = await issuer.sign({ tenant_id: postgres.tenantA });
+      // The write path requires mcp:write in addition to the read scope.
+      const token = await issuer.sign({
+        tenant_id: postgres.tenantA,
+        scope: "mcp:read mcp:write",
+      });
       const target = await admin.query<{ id: string; status: string }>(
         "SELECT id, status FROM projects WHERE tenant_id = $1 AND name = 'Beacon'",
         [postgres.tenantA],

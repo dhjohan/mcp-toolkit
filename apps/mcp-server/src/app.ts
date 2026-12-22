@@ -10,6 +10,8 @@ import {
 } from "@modelcontextprotocol/server";
 
 import { createAuditSink, type AuditSink } from "./audit/audit.js";
+import { createScopeGate } from "./auth/scope-gate.js";
+import { supportedScopes, toolScopes } from "./auth/scopes.js";
 import { createTokenVerifier } from "./auth/verifier.js";
 import type { AppConfig } from "./config.js";
 import { createPool } from "./db/pool.js";
@@ -97,7 +99,7 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
     response.status(200).json({
       resource: config.auth.resourceUrl,
       authorization_servers: [config.auth.issuer],
-      scopes_supported: [config.auth.requiredScope],
+      scopes_supported: supportedScopes(config.auth.requiredScope),
       resource_name: "MCP Guard",
     });
   });
@@ -118,6 +120,17 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
   // after the bearer wall so the bucket key is built from verified claims
   // only; an undefined limiter (VALKEY_URL unset) disables the gate.
   app.use("/mcp", createRateLimitGate({ limiter: rateLimiter, auditSink }));
+
+  // Invocation-time authorization: a valid token may still lack the scope a
+  // specific tool needs. Answers 403 insufficient_scope before dispatch; the
+  // same table drives discovery filtering in buildServer.
+  app.use(
+    "/mcp",
+    createScopeGate({
+      toolScopes: toolScopes(config.auth.requiredScope),
+      resourceMetadataUrl: metadataUrl,
+    }),
+  );
 
   app.all("/mcp", (request, response) => {
     void handleMcp(request, response, request.body);

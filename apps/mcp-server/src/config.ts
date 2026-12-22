@@ -36,7 +36,7 @@ const configSchema = z.object({
       (value) => !/\s/.test(value),
       "OAUTH_REQUIRED_SCOPE must be a single scope",
     )
-    .default("mcp:status"),
+    .default("mcp:read"),
   DATABASE_URL: z
     .string()
     .url("DATABASE_URL must be a valid URL")

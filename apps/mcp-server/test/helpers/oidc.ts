@@ -102,7 +102,7 @@ export async function startTestIssuer(): Promise<TestIssuer> {
     const payload: Record<string, unknown> = {
       sub: "test-subject",
       azp: "test-client",
-      scope: "mcp:status",
+      scope: "mcp:read",
       tenant_id: "tenant-a",
       iss: issuer,
       aud: resourceUrl,

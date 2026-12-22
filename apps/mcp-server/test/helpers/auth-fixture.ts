@@ -9,7 +9,7 @@ export function testAuthConfig(issuer: TestIssuer): AuthConfig {
     jwksUri: issuer.jwksUri,
     resourceUrl: issuer.resourceUrl,
     tenantClaim: "tenant_id",
-    requiredScope: "mcp:status",
+    requiredScope: "mcp:read",
   };
 }
 
