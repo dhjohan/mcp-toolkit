@@ -1,4 +1,4 @@
-import type { NextFunction, Request, Response } from "express";
+import type { Express, NextFunction, Request, Response } from "express";
 import {
   createMcpExpressApp,
   requireBearerAuth,
@@ -11,6 +11,7 @@ import {
 
 import { createTokenVerifier } from "./auth/verifier.js";
 import type { AppConfig } from "./config.js";
+import { createPool } from "./db/pool.js";
 import { buildServer } from "./server.js";
 
 function clientErrorStatus(error: unknown): number | undefined {
@@ -24,15 +25,29 @@ function clientErrorStatus(error: unknown): number | undefined {
   return status >= 400 && status < 500 ? status : undefined;
 }
 
-export function createApp(config: AppConfig) {
+export type App = {
+  app: Express;
+  /** Releases resources held by the app (for example the database pool). */
+  close: () => Promise<void>;
+};
+
+export function createApp(config: AppConfig): App {
   const app = createMcpExpressApp();
   const verifier = createTokenVerifier(config.auth);
   const resourceUrl = new URL(config.auth.resourceUrl);
   const metadataUrl = getOAuthProtectedResourceMetadataUrl(resourceUrl);
   const metadataPath = new URL(metadataUrl).pathname;
 
+  // The pool is created once and shared across per-request server instances.
+  // When DATABASE_URL is unset it stays undefined and database-backed tools
+  // are not registered (fail closed).
+  const pool = config.databaseUrl ? createPool(config.databaseUrl) : undefined;
+
   const handler = createMcpHandler(
-    (ctx) => buildServer(ctx.authInfo, config.auth.requiredScope),
+    (ctx) =>
+      buildServer(ctx.authInfo, config.auth.requiredScope, {
+        pool,
+      }),
     {
       responseMode: config.responseMode,
       // Serve 2025-era requests statelessly, one fresh instance per request.
@@ -119,5 +134,12 @@ export function createApp(config: AppConfig) {
     },
   );
 
-  return app;
+  return {
+    app,
+    close: async () => {
+      if (pool) {
+        await pool.end();
+      }
+    },
+  };
 }

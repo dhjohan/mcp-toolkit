@@ -1,8 +1,15 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { McpServer } from "@modelcontextprotocol/server";
+import type { Pool } from "pg";
 import * as z from "zod/v4";
 
-import { hasScope } from "./auth/principal.js";
+import { hasScope, tenantFromPrincipal } from "./auth/principal.js";
+import { withTenantTransaction } from "./db/pool.js";
+import {
+  listProjects,
+  listProjectsInputSchema,
+  type ListProjectsOutput,
+} from "./db/projects.js";
 
 export const SERVER_NAME = "mcp-guard";
 export const SERVER_VERSION = "0.0.0";
@@ -13,6 +20,24 @@ const statusOutputSchema = z.object({
   service: z.literal(SERVER_NAME),
   protocol: z.literal(MCP_PROTOCOL_VERSION),
 });
+
+const listProjectsOutputSchema = z.object({
+  projects: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      status: z.string(),
+      createdAt: z.string(),
+    }),
+  ),
+  nextCursor: z.string().optional(),
+});
+
+/** Per-request services a tool may need. Absent means the feature is off. */
+export type ServerDependencies = {
+  /** PostgreSQL pool for tenant-scoped tools; undefined when not configured. */
+  pool?: Pool;
+};
 
 /**
  * Builds a fresh MCP server instance for one request.
@@ -27,12 +52,13 @@ const statusOutputSchema = z.object({
  *   is not registered for their instance.
  *
  * The tenant identity is carried on the verified principal
- * (`authInfo.tenantId`) and is available here for future tenant-scoped tools;
- * the read-only status tool does not partition by tenant yet.
+ * (`authInfo.tenantId`). Tenant-scoped tools read it only through
+ * `tenantFromPrincipal`, never from arguments.
  */
 export function buildServer(
   authInfo: AuthInfo | undefined,
   requiredScope: string,
+  deps: ServerDependencies = {},
 ): McpServer {
   const server = new McpServer({
     name: SERVER_NAME,
@@ -74,6 +100,45 @@ export function buildServer(
       };
     },
   );
+
+  // Database-backed tools are registered only when a pool is configured. With
+  // no DATABASE_URL the tool is absent from discovery and cannot be invoked
+  // (fail closed), independent of the scope gate above.
+  if (deps.pool) {
+    const pool = deps.pool;
+    server.registerTool(
+      "list_projects",
+      {
+        title: "List projects",
+        description:
+          "List read-only project records scoped to the authenticated tenant.",
+        inputSchema: listProjectsInputSchema,
+        outputSchema: listProjectsOutputSchema,
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+        },
+      },
+      async (args) => {
+        const tenantId = tenantFromPrincipal(authInfo);
+        const structuredContent: ListProjectsOutput =
+          await withTenantTransaction(pool, tenantId, (client) =>
+            listProjects(client, tenantId, args),
+          );
+
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(structuredContent),
+            },
+          ],
+          structuredContent,
+        };
+      },
+    );
+  }
 
   return server;
 }

@@ -1,0 +1,82 @@
+import { GenericContainer, type StartedTestContainer } from "testcontainers";
+import { Pool } from "pg";
+
+import { runMigrations } from "../../src/db/migrate.js";
+import {
+  DEMO_TENANT_A,
+  DEMO_TENANT_B,
+  seedDemoData,
+} from "../../src/db/seed.js";
+
+export type PostgresFixture = {
+  /** Privileged connection used for migrations and seeding (table owner). */
+  adminUrl: string;
+  /** Restricted application-role connection the server would use. */
+  appUrl: string;
+  tenantA: string;
+  tenantB: string;
+  close: () => Promise<void>;
+};
+
+const APP_ROLE = "mcp_app";
+const DATABASE = "mcp_guard";
+
+/**
+ * Starts an ephemeral PostgreSQL 16 container, applies migrations, creates a
+ * restricted non-superuser application role with SELECT-only grants, and seeds
+ * two synthetic tenants.
+ *
+ * The application role is deliberately neither superuser nor table owner so
+ * row-level security is actually enforced for it — that is the property under
+ * test. Trust authentication (no password) keeps the fixture free of
+ * credential material.
+ */
+export async function startPostgres(): Promise<PostgresFixture> {
+  const container: StartedTestContainer = await new GenericContainer(
+    "postgres:16-alpine",
+  )
+    .withEnvironment({
+      POSTGRES_DB: DATABASE,
+      POSTGRES_HOST_AUTH_METHOD: "trust",
+    })
+    .withExposedPorts(5432)
+    .start();
+
+  const host = container.getHost();
+  const port = container.getMappedPort(5432);
+  const adminUrl = `postgres://postgres@${host}:${port}/${DATABASE}`;
+
+  const adminPool = new Pool({ connectionString: adminUrl });
+  try {
+    await runMigrations(adminPool);
+
+    // Restricted, read-only application role. Not a superuser, not the table
+    // owner, and without BYPASSRLS, so row-level security applies to it.
+    await adminPool.query(
+      `CREATE ROLE ${APP_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`,
+    );
+    await adminPool.query(
+      `GRANT CONNECT ON DATABASE ${DATABASE} TO ${APP_ROLE}`,
+    );
+    await adminPool.query(`GRANT USAGE ON SCHEMA public TO ${APP_ROLE}`);
+    await adminPool.query(
+      `GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${APP_ROLE}`,
+    );
+
+    await seedDemoData(adminPool);
+  } finally {
+    await adminPool.end();
+  }
+
+  const appUrl = `postgres://${APP_ROLE}@${host}:${port}/${DATABASE}`;
+
+  return {
+    adminUrl,
+    appUrl,
+    tenantA: DEMO_TENANT_A,
+    tenantB: DEMO_TENANT_B,
+    close: async () => {
+      await container.stop();
+    },
+  };
+}

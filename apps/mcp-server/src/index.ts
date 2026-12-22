@@ -2,7 +2,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 
 const config = loadConfig();
-const app = createApp(config);
+const { app, close } = createApp(config);
 
 const server = app.listen(config.port, config.host, () => {
   process.stderr.write(
@@ -11,6 +11,7 @@ const server = app.listen(config.port, config.host, () => {
       host: config.host,
       port: config.port,
       responseMode: config.responseMode,
+      database: config.databaseUrl ? "configured" : "disabled",
     })}\n`,
   );
 });
@@ -18,7 +19,9 @@ const server = app.listen(config.port, config.host, () => {
 function shutdown(signal: string) {
   process.stderr.write(`${JSON.stringify({ event: "shutdown", signal })}\n`);
   server.close(() => {
-    process.exit(0);
+    void close().then(() => {
+      process.exit(0);
+    });
   });
 }
 
