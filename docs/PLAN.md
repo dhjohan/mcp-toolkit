@@ -99,7 +99,7 @@ verified principal (never from client headers alone); `429` + `Retry-After` on
 exceed; `RATE_LIMITED` audit events. New dependencies must clear the
 supply-chain bar in AGENTS.md and be pinned exactly.
 
-### Step 6 — HITL write path ⬜
+### Step 6 — HITL write path 🔶 (MRTR approval + verified execution landed; Ed25519 copy/paste fallback pending)
 
 Two-phase approval for mutating tools, with the modern MRTR flow as primary and
 an argument-bound Ed25519 token as the legacy fallback.
@@ -151,6 +151,14 @@ wire behavior: `docs/PROTOCOL.md` and the contract tests land in the same commit
 hash check; a replay fails the single-use check; concurrent replay tests (N×
 parallel identical approvals — exactly one executes) pass; MRTR and fallback
 round-trips both complete with no credential exposed to the model.
+
+**Status:** delivered via PRs #12–#17 — shared JCS hashing, `proposals`/
+`execution_receipts` persistence, Phase A dry-run proposal tool, scope model
+with the `403 insufficient_scope` gate, the `/approve` endpoint and MRTR
+`requestState` round, and Phase C verified execution (TOCTOU re-check,
+receipts, concurrent replay). Remaining: the Ed25519 copy/paste fallback token
+and its round-trip test; the Valkey nonce fence was left out because
+PostgreSQL alone provides exactly-once.
 
 ### Step 7 — Audit and console ⬜
 
