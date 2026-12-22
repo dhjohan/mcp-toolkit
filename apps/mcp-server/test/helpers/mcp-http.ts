@@ -17,12 +17,14 @@ export type TestServer = {
 export async function startTestServer(config: {
   responseMode?: "json" | "sse";
   auth: AuthConfig;
+  databaseUrl?: string;
 }): Promise<TestServer> {
-  const app = createApp({
+  const { app, close } = createApp({
     host: "127.0.0.1",
     port: 0,
     responseMode: config.responseMode ?? "json",
     auth: config.auth,
+    databaseUrl: config.databaseUrl,
   });
 
   const server = await new Promise<Server>((resolve, reject) => {
@@ -39,8 +41,8 @@ export async function startTestServer(config: {
 
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: async () => {
+      await new Promise<void>((resolve, reject) => {
         server.close((error) => {
           if (error) {
             reject(error);
@@ -48,7 +50,9 @@ export async function startTestServer(config: {
           }
           resolve();
         });
-      }),
+      });
+      await close();
+    },
   };
 }
 

@@ -1,0 +1,25 @@
+# Local development PostgreSQL for MCP Guard (Step 4 read-only tools).
+#
+# This is a throwaway local database with trust authentication and no
+# password. It is NOT for staging or production. Tests use Testcontainers
+# instead and do not require this file.
+#
+#   docker compose up -d postgres
+#   npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server build
+#   DATABASE_URL=postgres://postgres@localhost:5432/mcp_guard \
+#     npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server db:migrate
+#   DATABASE_URL=postgres://postgres@localhost:5432/mcp_guard \
+#     npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server db:seed
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: mcp_guard
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mcp_guard"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

@@ -4,7 +4,7 @@ Single source of truth for agent and human contributors. Keep changes to this fi
 
 ## Current repository state
 
-The repository contains a pnpm workspace and `apps/mcp-server`: a stateless modern MCP server behind an OAuth 2.1 resource-server wall (Keycloak-verified bearer tokens, tenant-claim enforcement, scope-filtered tool registration), exposing one read-only tool on localhost only. Steps 1–3 (walking skeleton, protocol hardening, auth wall) are merged to `main`; Steps 4–8 (business tools, guardrails, HITL writes, audit) are unimplemented. Do not widen the loopback binding or claim production readiness until a separately reviewed change lands. See `docs/PLAN.md` for sequencing, `ARCHITECTURE.md` for design invariants, `HANDOFF.md` for progress.
+The repository contains a pnpm workspace and `apps/mcp-server`: a stateless modern MCP server behind an OAuth 2.1 resource-server wall (Keycloak-verified bearer tokens, tenant-claim enforcement, scope-filtered tool registration), exposing read-only tools on localhost only. Steps 1–3 (walking skeleton, protocol hardening, auth wall) are merged to `main`; Step 4 (read-only business tools over PostgreSQL with row-level security) is on `feat/step-4-read-only-tools`; Steps 5–8 (guardrails, HITL writes, audit, hardening) are unimplemented. Do not widen the loopback binding or claim production readiness until a separately reviewed change lands. See `docs/PLAN.md` for sequencing, `ARCHITECTURE.md` for design invariants, `HANDOFF.md` for progress.
 
 ## Commands
 
@@ -52,7 +52,8 @@ Application packages keep source under `apps/<name>/src`, tests under `apps/<nam
 - Serve legacy MCP traffic only through the SDK's stateless mode. Never add `Mcp-Session-Id` handling, session storage, or the deprecated HTTP+SSE transport.
 - Do not bypass SDK header/body validation with custom middleware or reimplement its error codes.
 - MCP tools must never receive arbitrary SQL from callers or from model output.
-- Until the OAuth resource-server milestone is merged, the HTTP MCP server must bind only to `127.0.0.1`.
+- The HTTP MCP server binds only to `127.0.0.1`; widening that requires a separately reviewed change.
+- Database-backed tools fail closed when unconfigured, and every tenant query runs in a transaction pinned to the verified principal's tenant.
 - Tenant identity comes from verified auth claims, never from tool arguments or client-supplied headers alone.
 - Authorization must be enforced at both discovery/filtering time and invocation time.
 - Bearer tokens are never forwarded to databases, logs, downstream services, tool output, or approval flows.

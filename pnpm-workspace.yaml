@@ -1,5 +1,13 @@
 packages:
   - apps/*
+# testcontainers' Docker-over-SSH path (ssh2/cpu-features) and Docker API
+# helper (protobufjs) carry optional native/build scripts we never exercise
+# with local Docker. Ignoring them keeps installs script-free; the packages
+# still function without their postinstall steps.
+allowBuilds:
+  cpu-features: false
+  protobufjs: false
+  ssh2: false
 minimumReleaseAgeExclude:
   - "@modelcontextprotocol/core@2.6.0"
   - "@modelcontextprotocol/express@2.0.3"

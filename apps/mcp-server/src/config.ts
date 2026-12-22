@@ -37,6 +37,15 @@ const configSchema = z.object({
       "OAUTH_REQUIRED_SCOPE must be a single scope",
     )
     .default("mcp:status"),
+  DATABASE_URL: z
+    .string()
+    .url("DATABASE_URL must be a valid URL")
+    .refine(
+      (value) =>
+        value.startsWith("postgres://") || value.startsWith("postgresql://"),
+      "DATABASE_URL must use the postgres scheme",
+    )
+    .optional(),
 });
 
 export type AuthConfig = {
@@ -57,6 +66,13 @@ export type AppConfig = {
   port: number;
   responseMode: "json" | "sse";
   auth: AuthConfig;
+  /**
+   * PostgreSQL connection for the application role. Optional: when absent,
+   * database-backed business tools are not registered (fail closed). In a
+   * real deployment this must be a restricted, non-superuser role; migrations
+   * run separately with a privileged connection.
+   */
+  databaseUrl?: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -68,6 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     OAUTH_JWKS_URI: env.OAUTH_JWKS_URI,
     OAUTH_TENANT_CLAIM: env.OAUTH_TENANT_CLAIM,
     OAUTH_REQUIRED_SCOPE: env.OAUTH_REQUIRED_SCOPE,
+    DATABASE_URL: env.DATABASE_URL,
   });
 
   if (!result.success) {
@@ -94,5 +111,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       tenantClaim: parsed.OAUTH_TENANT_CLAIM,
       requiredScope: parsed.OAUTH_REQUIRED_SCOPE,
     },
+    databaseUrl: parsed.DATABASE_URL,
   };
 }

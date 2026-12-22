@@ -25,20 +25,24 @@ Pinned exactly in `package.json`; `pnpm-lock.yaml` is authoritative.
 `minimumReleaseAgeExclude` in `pnpm-workspace.yaml` whitelists the MCP SDK
 packages.
 
-| Layer                  | Component                                                      | Version                                     |
-| ---------------------- | -------------------------------------------------------------- | ------------------------------------------- |
-| Runtime                | Node.js                                                        | `>=22.0.0` (CI tests 22 and 24)             |
-| Package manager        | pnpm                                                           | `12.29.0` (via `npx --yes pnpm@12.29.0`)    |
-| Language               | TypeScript                                                     | `5.9.3` (strict, `NodeNext`)                |
-| MCP SDK                | `@modelcontextprotocol/server`                                 | `2.6.0`                                     |
-| MCP transport adapters | `@modelcontextprotocol/express` / `@modelcontextprotocol/node` | `2.0.3` / `2.1.3`                           |
-| HTTP                   | `express`                                                      | `5.3.0`                                     |
-| JWT verification       | `jose`                                                         | `6.1.3`                                     |
-| Validation             | `zod`                                                          | `4.6.7`                                     |
-| Tests                  | `vitest`                                                       | `5.1.2` (app), `node --test` (repo hygiene) |
-| Lint / format          | `eslint` / `typescript-eslint` / `prettier`                    | `10.17.0` / `8.76.0` / `3.10.3`             |
+| Layer                  | Component                                                      | Version                                                         |
+| ---------------------- | -------------------------------------------------------------- | --------------------------------------------------------------- |
+| Runtime                | Node.js                                                        | `>=22.0.0` (CI tests 22 and 24)                                 |
+| Package manager        | pnpm                                                           | `12.29.0` (via `npx --yes pnpm@12.29.0`)                        |
+| Language               | TypeScript                                                     | `5.9.3` (strict, `NodeNext`)                                    |
+| MCP SDK                | `@modelcontextprotocol/server`                                 | `2.6.0`                                                         |
+| MCP transport adapters | `@modelcontextprotocol/express` / `@modelcontextprotocol/node` | `2.0.3` / `2.1.3`                                               |
+| HTTP                   | `express`                                                      | `5.3.0`                                                         |
+| JWT verification       | `jose`                                                         | `6.1.3`                                                         |
+| Validation             | `zod`                                                          | `4.6.7`                                                         |
+| Database driver        | `pg` (+ `@types/pg`)                                           | `8.23.1`                                                        |
+| Tests                  | `vitest`                                                       | `5.1.2` (app), `node --test` (repo hygiene)                     |
+| Container tests        | `testcontainers`                                               | `11.14.0` (dev; pinned below 12.x, which requires Node ≥ 22.22) |
+| Lint / format          | `eslint` / `typescript-eslint` / `prettier`                    | `10.17.0` / `8.76.0` / `3.10.3`                                 |
 
-No database, cache, or queue is deployed yet (see §6).
+PostgreSQL is the only datastore; no cache or queue is deployed yet. The
+`testcontainers` major is deliberately held at 11.x because 12.1.0+ raises the
+Node engine floor above this repository's `>=22.0.0` contract.
 
 ## 3. Folder structure
 
@@ -55,6 +59,7 @@ No database, cache, or queue is deployed yet (see §6).
 ├── pnpm-lock.yaml          # Lockfile — authoritative for exact versions
 ├── tsconfig.base.json      # Shared strict TS config (NodeNext, ES2022)
 ├── eslint.config.mjs       # Flat ESLint config
+├── docker-compose.yml      # Local dev PostgreSQL (trust auth, local only)
 ├── .github/workflows/ci.yml# CI: verify matrix, actionlint, gitleaks, Trivy, dependency review
 ├── docs/
 │   ├── PLAN.md             # Canonical implementation plan (living)
@@ -65,21 +70,30 @@ No database, cache, or queue is deployed yet (see §6).
 └── apps/mcp-server/
     ├── package.json
     ├── tsconfig.json / tsconfig.build.json
+    ├── migrations/         # Numbered .sql schema migrations (applied by db:migrate)
+    │   └── 0001_init.sql
     ├── src/
     │   ├── index.ts        # Entrypoint: loadConfig → createApp → listen (SIGINT/SIGTERM close)
-    │   ├── app.ts          # Express wiring: /healthz, RFC 9728 metadata, bearer wall, /mcp
+    │   ├── app.ts          # Express wiring: /healthz, RFC 9728 metadata, bearer wall, /mcp, pool lifecycle
     │   ├── config.ts       # zod-validated env → AppConfig (fail-closed)
     │   ├── server.ts       # Per-request McpServer factory; scope-filtered tool registration
-    │   └── auth/
-    │       ├── verifier.ts # Keycloak JWT verification (jose) → VerifiedPrincipal
-    │       └── principal.ts# tenantFromPrincipal / hasScope (single read paths)
+    │   ├── auth/
+    │   │   ├── verifier.ts # Keycloak JWT verification (jose) → VerifiedPrincipal
+    │   │   └── principal.ts# tenantFromPrincipal / hasScope (single read paths)
+    │   └── db/
+    │       ├── pool.ts     # createPool + withTenantTransaction (SET LOCAL app.tenant_id)
+    │       ├── migrate.ts  # Idempotent, advisory-locked migration runner (+ db:migrate CLI)
+    │       ├── projects.ts # Parameterized, tenant-predicated repository (listProjects)
+    │       └── seed.ts     # Synthetic demo seed (+ db:seed CLI)
     └── test/
         ├── helpers/
         │   ├── mcp-http.ts     # Shared modern/legacy request builders (use these)
         │   ├── oidc.ts         # Local OIDC/JWKS fixture for verifier tests
-        │   └── auth-fixture.ts # Authenticated-request fixtures
+        │   ├── auth-fixture.ts # Authenticated-request fixtures
+        │   └── postgres.ts     # Testcontainers PostgreSQL + restricted app role
         ├── config.test.ts
         ├── verifier.test.ts
+        ├── db.test.ts          # Migration/RLS/pagination/integration (Docker-gated)
         ├── mcp.integration.test.ts
         ├── mcp.modern-protocol.test.ts
         ├── mcp.legacy-protocol.test.ts
@@ -126,10 +140,15 @@ Express app (app.ts)
   └─ /mcp                        → requireBearerAuth (SDK middleware)
         ├─ missing/invalid/expired/wrong-audience token → 401 + WWW-Authenticate
         └─ valid → createMcpHandler (per-request, stateless)
-              └─ buildServer(authInfo, requiredScope)
+              └─ buildServer(authInfo, requiredScope, { pool })
                     ├─ scope absent → zero tools registered
-                    └─ scope present → get_server_status registered
+                    ├─ scope present → get_server_status registered
+                    └─ + pool configured → list_projects registered (tenant-scoped)
 ```
+
+`createApp` builds the PostgreSQL pool once (when `DATABASE_URL` is set) and
+closes it via the returned `close()`; tools that need it run inside
+`withTenantTransaction`, which pins the transaction-local `app.tenant_id` GUC.
 
 Per-request server instances provide isolation; there is no shared mutable
 state and no session store. Legacy 2025-era traffic is served statelessly
@@ -165,11 +184,40 @@ contract and error table.
 
 ## 6. Database schema
 
-**Status: NOT IMPLEMENTED.** No database exists in the current codebase; there
-is no DDL, no migration tool, and no driver dependency. The following are the
-_planned_ entities implied by [docs/PLAN.md](docs/PLAN.md) (Steps 4–7), recorded
-here so the shape is not lost. Names and columns are provisional until the
-Step 4/6 data-layer PR lands.
+**Status: Step 4 implemented** (`tenants`, `projects`, `schema_migrations`).
+Steps 6–7 entities (`proposals`, `execution_receipts`, `audit_events`,
+`approval_grants`) remain **planned, not implemented** — recorded here so the
+shape is not lost.
+
+### Implemented (Step 4)
+
+PostgreSQL 16, driven by `pg`. Migrations are numbered `.sql` files under
+`apps/mcp-server/migrations/`, applied by `src/db/migrate.ts` (idempotent,
+advisory-locked, per-file transaction, SHA-256 checksum drift detection) via
+`pnpm --filter @mcp-guard/mcp-server db:migrate`.
+
+| Table               | Purpose                                        | Notes                                                                  |
+| ------------------- | ---------------------------------------------- | ---------------------------------------------------------------------- |
+| `schema_migrations` | Applied-migration tracker (version + checksum) | Managed by the runner, not a migration file                            |
+| `tenants`           | Tenant registry (`id uuid`, `name`)            | Admin-only registry; not exposed through tools in Step 4               |
+| `projects`          | First tenant-scoped read-only resource         | `tenant_id FK`, `name`, `status`, `created_at`; keyset-paginated reads |
+
+Tenant isolation is enforced two independent ways (defense in depth):
+
+1. **Row-level security** on `projects` — `ENABLE` + `FORCE ROW LEVEL SECURITY`
+   with policy `USING (tenant_id = current_setting('app.tenant_id')::uuid)`.
+   The GUC is set transaction-locally by `withTenantTransaction`.
+2. **Explicit predicate** — every repository query carries
+   `WHERE tenant_id = $1`. The test suite proves each layer works even when the
+   other is bypassed.
+
+The application connects with a restricted, non-superuser, non-owner role so
+RLS actually applies; migrations/seeding run with a privileged connection.
+`DATABASE_URL` is optional: when unset, database-backed tools are **not
+registered** (fail closed). Queries are parameterized only — no caller- or
+model-supplied SQL or ordering reaches the database.
+
+### Planned (Steps 6–7, not implemented)
 
 | Planned entity                            | Purpose                                               | Invariants (binding once built)                                                                                        |
 | ----------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -198,6 +246,7 @@ Planned boundary rules (from PLAN_REVIEW, still binding):
 8. MCP stays stateless; no `Mcp-Session-Id`, no HTTP+SSE, per-request server instances only.
 9. Wire behavior changes land with `docs/PROTOCOL.md` and contract tests in the same commit.
 10. Environment/config fails closed; secrets never appear in source, tests, fixtures, issues, docs, or logs.
+11. Database-backed tools fail closed: with `DATABASE_URL` unset they are not registered, and every tenant query runs inside a transaction pinned to the verified principal's tenant.
 
 ## 8. Do not touch
 
@@ -219,11 +268,13 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 ## 9. Known limitations
 
 - Loopback-only binding; no TLS termination in-repo (put a real proxy/terminator in front for anything beyond local dev).
-- No rate limiting, redaction, audit sink, or persistence yet (Steps 4–7).
+- No rate limiting, redaction, audit sink, or mutating-tool persistence yet (Steps 5–7). Read-only persistence landed in Step 4.
 - Audience/issuer pins one Keycloak realm; multi-issuer federation is out of scope.
 - `alg` allowlist is RS256/ES256; no JWE/encrypted tokens.
 - Audit hash chain (when built) is tamper-evident, not tamper-proof against a database superuser; signed chain-head checkpoints are a possible enhancement.
-- Step 3 (auth wall) merged to `main` via PR #4 on 2026-12-21.
+- Database integration tests (`test/db.test.ts`) require a Docker daemon; they are skipped where Docker is unavailable (e.g. a Windows box without Docker Desktop) and run for real in CI.
+- `pnpm audit` reports four **moderate** advisories in the dev-only `testcontainers` tree (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver`). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
+- Step 3 (auth wall) merged via PR #4; Step 4 (read-only tools) on `feat/step-4-read-only-tools`, 2026-12-21.
 
 ## 10. Verification
 
