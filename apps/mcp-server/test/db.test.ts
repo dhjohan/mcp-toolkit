@@ -554,7 +554,11 @@ describeWithDocker("PostgreSQL integration", () => {
       databaseUrl: postgres.appUrl,
     });
     try {
-      const token = await issuer.sign({ tenant_id: postgres.tenantA });
+      // The write path requires mcp:write in addition to the read scope.
+      const token = await issuer.sign({
+        tenant_id: postgres.tenantA,
+        scope: "mcp:read mcp:write",
+      });
       const target = await admin.query<{ id: string; status: string }>(
         "SELECT id, status FROM projects WHERE tenant_id = $1 AND name = 'Beacon'",
         [postgres.tenantA],
