@@ -165,15 +165,14 @@ export function buildServer(
   requiredScope: string,
   deps: ServerDependencies = {},
 ): McpServer {
-  const server = new McpServer({
-    name: SERVER_NAME,
-    version: SERVER_VERSION,
+  const server = new McpServer(
+    { name: SERVER_NAME, version: SERVER_VERSION },
     // Echoed requestState is attacker-controlled on re-entry; the seam runs
     // this verifier before the handler and hands it the decoded payload.
-    ...(deps.approvalCodec
+    deps.approvalCodec
       ? { requestState: { verify: deps.approvalCodec.verify } }
-      : {}),
-  });
+      : undefined,
+  );
 
   if (hasScope(authInfo, requiredScope)) {
     server.registerTool(
