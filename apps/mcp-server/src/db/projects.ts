@@ -28,7 +28,14 @@ type ProjectRow = {
   tenant_id: string;
   name: string;
   status: string;
+  /** Parsed by the pg driver for display; truncated to milliseconds. */
   created_at: Date;
+  /**
+   * Full-precision timestamp text. The keyset cursor must carry this exact
+   * value: a JS `Date` would drop PostgreSQL microseconds and the next page's
+   * `(created_at, id) < (...)` comparison would silently match nothing.
+   */
+  created_at_text: string;
 };
 
 type Cursor = { createdAt: string; id: string };
@@ -67,7 +74,8 @@ export async function listProjects(
   }
 
   const result = await client.query<ProjectRow>(
-    `SELECT id, tenant_id, name, status, created_at
+    `SELECT id, tenant_id, name, status, created_at,
+            created_at::text AS created_at_text
        FROM projects
       WHERE ${predicate}
       ORDER BY created_at DESC, id DESC
@@ -90,7 +98,7 @@ export async function listProjects(
     nextCursor:
       hasMore && last
         ? encodeCursor({
-            createdAt: last.created_at.toISOString(),
+            createdAt: last.created_at_text,
             id: last.id,
           })
         : undefined,

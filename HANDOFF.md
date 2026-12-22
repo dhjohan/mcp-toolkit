@@ -85,7 +85,14 @@ Keycloak needed. Modern/legacy request plumbing lives in
   Testcontainers and is wrapped in a Docker-availability gate: it skips where no
   Docker daemon exists (e.g. Windows without Docker Desktop) and runs for real in
   CI. A green local `pnpm verify` may therefore show these as skipped — confirm
-  CI actually executed them before treating Step 4 as fully verified.
+  CI actually executed them before treating Step 4 as fully verified. This bit
+  the first Step 4 push: the pagination test failed only in CI.
+- **Keyset cursors must carry full-precision timestamps.** JS `Date` truncates
+  PostgreSQL microseconds to milliseconds, so a cursor built from `Date.toISOString()`
+  no longer matches the row's `created_at` and the next page silently returns
+  zero rows. `listProjects` selects `created_at::text` for the cursor (exact
+  round-trip through `::timestamptz`) and uses the `Date` only for display. Keep
+  that split if you touch pagination.
 - **`testcontainers` is pinned to 11.x on purpose.** 12.1.0+ requires Node
   ≥ 22.22, above this repo's `>=22.0.0` engine contract. Do not bump it to 12.x
   without also raising the engine floor and CI expectations deliberately.
