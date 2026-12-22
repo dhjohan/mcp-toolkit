@@ -5,7 +5,7 @@ import { inputRequired, McpServer } from "@modelcontextprotocol/server";
 import type { Pool } from "pg";
 import * as z from "zod/v4";
 
-import { getProposalSummary } from "./approval/service.js";
+import { executeProjectStatusChange } from "./approval/execution.js";
 import type {
   ApprovalRequestState,
   ApprovalStateCodec,
@@ -92,6 +92,8 @@ const approvalDecisionOutputSchema = z.object({
   ]),
   proposalId: z.string(),
   message: z.string(),
+  /** Present when the change was applied: the resulting row. */
+  project: projectPreviewSchema.nullable().optional(),
 });
 
 const updateProjectStatusOutputSchema = z.union([
@@ -312,40 +314,89 @@ export function buildServer(
               ) {
                 throw new Error("Approval state does not match this request");
               }
-              const proposal = await getProposalSummary(
-                pool,
-                audit.tenantId,
-                echoed.proposalId,
-              );
-              if (!proposal) {
-                throw new Error("Proposal not found");
-              }
-              const messages: Record<string, string> = {
+              const executed = await executeProjectStatusChange(pool, {
+                tenantId: audit.tenantId,
+                proposalId: echoed.proposalId,
+                executedBy: userIdFromPrincipal(authInfo),
+                canonicalArgsHash: argsHash,
+                args,
+              });
+
+              const statusMessages: Record<string, string> = {
                 PENDING: "Approval is still pending.",
-                APPROVED: "Proposal approved.",
+                APPROVED: "Proposal approved but not yet executed.",
                 REJECTED: "Proposal rejected.",
                 EXPIRED: "Proposal expired; propose the change again.",
                 EXECUTED: "Proposal already executed.",
                 STALE: "Proposal is stale; propose the change again.",
               };
-              const structuredContent = redactStructured(
-                sanitizeStructured({
-                  status: proposal.status,
-                  proposalId: proposal.proposalId,
-                  message:
-                    messages[proposal.status] ?? "Proposal state unknown.",
-                }),
-              );
-              outcome = "ok";
-              return {
-                content: [
-                  {
-                    type: "text" as const,
-                    text: JSON.stringify(structuredContent),
-                  },
-                ],
-                structuredContent,
-              };
+
+              switch (executed.status) {
+                case "EXECUTED": {
+                  const structuredContent = redactStructured(
+                    sanitizeStructured({
+                      status: "EXECUTED" as const,
+                      proposalId: executed.proposalId,
+                      message: "Change applied.",
+                      project: frameProjectRow(executed.project),
+                    }),
+                  );
+                  outcome = "ok";
+                  return {
+                    content: [
+                      {
+                        type: "text" as const,
+                        text: JSON.stringify(structuredContent),
+                      },
+                    ],
+                    structuredContent,
+                  };
+                }
+                case "STALE": {
+                  const structuredContent = redactStructured(
+                    sanitizeStructured({
+                      status: "STALE" as const,
+                      proposalId: executed.proposalId,
+                      message: `Proposal is stale (${executed.reason}); propose the change again.`,
+                    }),
+                  );
+                  return {
+                    content: [
+                      {
+                        type: "text" as const,
+                        text: JSON.stringify(structuredContent),
+                      },
+                    ],
+                    structuredContent,
+                  };
+                }
+                case "CONFLICT": {
+                  const structuredContent = redactStructured(
+                    sanitizeStructured({
+                      status: executed.currentStatus,
+                      proposalId: executed.proposalId,
+                      message:
+                        statusMessages[executed.currentStatus] ??
+                        "Proposal state unknown.",
+                    }),
+                  );
+                  return {
+                    content: [
+                      {
+                        type: "text" as const,
+                        text: JSON.stringify(structuredContent),
+                      },
+                    ],
+                    structuredContent,
+                  };
+                }
+                case "NOT_FOUND":
+                  throw new Error("Proposal not found");
+                case "EXPIRED":
+                  // Falls through: the proposal is dead, so a fresh
+                  // proposal and approval round is started below.
+                  break;
+              }
             }
 
             // Phase A: the real queries inside a transaction that is always
