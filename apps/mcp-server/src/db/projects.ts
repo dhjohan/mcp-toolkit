@@ -12,6 +12,32 @@ export const listProjectsInputSchema = z
 
 export type ListProjectsInput = z.infer<typeof listProjectsInputSchema>;
 
+/** Input schema for {@link updateProjectStatus}. */
+export const updateProjectStatusInputSchema = z
+  .object({
+    projectId: z.string().uuid(),
+    status: z.string().min(1).max(64),
+  })
+  .strict();
+
+export type UpdateProjectStatusInput = z.infer<
+  typeof updateProjectStatusInputSchema
+>;
+
+/** One project row as seen by a write preview. */
+export type ProjectPreviewRow = {
+  id: string;
+  name: string;
+  status: string;
+};
+
+/** What a mutation would change, captured inside a rolled-back transaction. */
+export type MutationPreview = {
+  before: ProjectPreviewRow | null;
+  after: ProjectPreviewRow | null;
+  affectedRows: number;
+};
+
 /** One project as returned by the repository (wire shape is declared in server.ts). */
 export type ListProjectsOutput = {
   projects: Array<{
@@ -102,5 +128,39 @@ export async function listProjects(
             id: last.id,
           })
         : undefined,
+  };
+}
+
+/**
+ * Applies a status change to one tenant project and reports what changed.
+ *
+ * Intended to run inside the dry-run transaction (Phase A preview) or the
+ * verified execution transaction (Phase C): it performs the real queries and
+ * the surrounding transaction decides whether they persist. The row is locked
+ * (`FOR UPDATE`) so the preview reflects a stable row, and both statements
+ * carry the explicit tenant predicate on top of row-level security.
+ */
+export async function updateProjectStatus(
+  client: PoolClient,
+  tenantId: string,
+  input: UpdateProjectStatusInput,
+): Promise<MutationPreview> {
+  const columns = "id, name, status";
+  const before = await client.query<ProjectPreviewRow>(
+    `SELECT ${columns} FROM projects
+      WHERE tenant_id = $1 AND id = $2
+      FOR UPDATE`,
+    [tenantId, input.projectId],
+  );
+  const updated = await client.query<ProjectPreviewRow>(
+    `UPDATE projects SET status = $3
+      WHERE tenant_id = $1 AND id = $2
+      RETURNING ${columns}`,
+    [tenantId, input.projectId, input.status],
+  );
+  return {
+    before: before.rows[0] ?? null,
+    after: updated.rows[0] ?? null,
+    affectedRows: updated.rowCount ?? 0,
   };
 }

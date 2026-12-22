@@ -180,13 +180,22 @@ the HTTP status and JSON-RPC code are the stable contract.
 - Legacy support exists for compatibility only; new clients should use the
   modern envelope.
 
+## Write path (Step 6, in progress)
+
+`update_project_status` is registered only when `DATABASE_URL` is set and the caller holds the required scope. It never mutates data directly:
+
+1. **Dry run:** the update runs inside a tenant-pinned transaction with `lock_timeout`/`statement_timeout` that is always rolled back. The preview carries the before/after rows and the affected count.
+2. **Proposal:** after the rollback, a `PENDING` proposal is persisted with a UUIDv7 id, the canonical hash of `{tenantId, toolName, args}`, the preview, a one-time nonce, and a five-minute expiry.
+3. **Response:** `{ status: "APPROVAL_REQUIRED", proposalId, expiresAt, preview }`; free-text fields are framed as untrusted data.
+
+Approval and execution (MRTR/Ed25519 approval, receipts, stale-preview detection) are not implemented yet: no request can change business data through this endpoint.
+
 ## Not supported (by design)
 
-- Mutating tools and approval flows (Steps 6+)
+- Executing approved mutations (Step 6, in progress)
 - HTTP SSE server-initiated streams (`GET /mcp`) beyond the `405` answer
 - Deprecated HTTP+SSE transport
 - `Mcp-Session-Id` session management
-- Any mutation or approval behavior
 - Multi-issuer federation, refresh-token handling, or token issuance — this server is a resource server only
 
 ## Test coverage
