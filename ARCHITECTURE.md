@@ -1,7 +1,8 @@
 # MCP Guard — Architecture
 
-**Last updated:** 2026-12-21 · **Status:** Steps 1–3 merged to `main`; Step 3
-(auth wall) is the current implementation · **Binding rules:** [AGENTS.md](AGENTS.md)
+**Last updated:** 2026-12-22 · **Status:** Steps 1–4 merged to `main`; Step 5
+guardrails (redaction + audit) on `feat/step-5-guardrails` · **Binding rules:**
+[AGENTS.md](AGENTS.md)
 
 This document describes the system as it exists today, plus explicitly marked
 planned elements. Where the two differ, the present tense refers to what is in
@@ -10,14 +11,16 @@ the tree, not to the plan.
 ## 1. What this is
 
 A security-first MCP server for the modern (`2026-07-28`) Model Context
-Protocol, served statelessly over Streamable HTTP. Today it exposes one
-read-only tool behind an OAuth 2.1 resource-server wall. It is **not** a
-production authorization boundary yet: it binds to loopback only, and later
-milestones (tenant data access, approvals, audit) are unimplemented.
+Protocol, served statelessly over Streamable HTTP. Today it exposes read-only
+tools behind an OAuth 2.1 resource-server wall, with tenant-isolated data
+access (Step 4) and output redaction plus an audit sink (Step 5). It is
+**not** a production authorization boundary yet: it binds to loopback only, and
+later milestones (rate limiting, approvals/mutations, the durable audit chain)
+are unimplemented.
 
-Non-goals for the current milestone: no persistence, no business tools, no
-mutation paths, no rate limiting, no redaction pipeline, no audit sink. Those
-are Steps 4–8 of [docs/PLAN.md](docs/PLAN.md).
+Non-goals for the current milestone: no rate limiting, no mutation paths, no
+durable/hash-chained audit ledger. Those are Steps 5b–8 of
+[docs/PLAN.md](docs/PLAN.md).
 
 ## 2. Tech stack (exact versions)
 
@@ -80,18 +83,26 @@ Node engine floor above this repository's `>=22.0.0` contract.
     │   ├── auth/
     │   │   ├── verifier.ts # Keycloak JWT verification (jose) → VerifiedPrincipal
     │   │   └── principal.ts# tenantFromPrincipal / hasScope (single read paths)
-    │   └── db/
-    │       ├── pool.ts     # createPool + withTenantTransaction (SET LOCAL app.tenant_id)
-    │       ├── migrate.ts  # Idempotent, advisory-locked migration runner (+ db:migrate CLI)
-    │       ├── projects.ts # Parameterized, tenant-predicated repository (listProjects)
-    │       └── seed.ts     # Synthetic demo seed (+ db:seed CLI)
+    │   ├── audit/
+    │   │   └── audit.ts    # AuditEvent/AuditSink + fail-closed stderr sink
+    │   ├── db/
+    │   │   ├── pool.ts     # createPool + withTenantTransaction (SET LOCAL app.tenant_id)
+    │   │   ├── migrate.ts  # Idempotent, advisory-locked migration runner (+ db:migrate CLI)
+    │   │   ├── projects.ts # Parameterized, tenant-predicated repository (listProjects)
+    │   │   └── seed.ts     # Synthetic demo seed (+ db:seed CLI)
+    │   ├── observability/
+    │   │   └── correlation.ts # 128-bit CSPRNG correlation identifiers
+    │   └── redact/
+    │       └── redact.ts   # Secret/PII redaction (fail-closed), applied to tool output
     └── test/
         ├── helpers/
         │   ├── mcp-http.ts     # Shared modern/legacy request builders (use these)
         │   ├── oidc.ts         # Local OIDC/JWKS fixture for verifier tests
         │   ├── auth-fixture.ts # Authenticated-request fixtures
         │   └── postgres.ts     # Testcontainers PostgreSQL + restricted app role
+        ├── audit.test.ts       # Audit sink, correlation IDs, audit emission
         ├── config.test.ts
+        ├── redact.test.ts      # Redaction patterns + false-positive guards
         ├── verifier.test.ts
         ├── db.test.ts          # Migration/RLS/pagination/integration (Docker-gated)
         ├── mcp.integration.test.ts
@@ -182,6 +193,35 @@ state and no session store. Legacy 2025-era traffic is served statelessly
 `Content-Type` is the source of truth; see `docs/PROTOCOL.md` for the wire
 contract and error table.
 
+### Guardrails (Step 5)
+
+Tool output and audit records pass through guardrails before leaving the
+server. All are in-repo (no new runtime dependencies) and fail closed.
+
+- **Redaction** (`src/redact/redact.ts`): every tool result is run through
+  `redactStructured` (recursive over string leaves) before it is returned.
+  Secret patterns (JWT, bearer/basic auth, credential-bearing connection
+  strings, private keys, GitHub/Stripe/AWS/Google/Slack tokens) and PII
+  patterns (email, IPv4) are replaced with `[REDACTED]`. If a string cannot be
+  redacted, the whole string becomes the placeholder — raw content is never
+  emitted. Patterns are bounded (no nested quantifiers, ReDoS-safe) and
+  deliberately conservative: opaque UUIDs, ISO timestamps, and base64url
+  pagination cursors must survive untouched, so credit-card/phone/national-ID
+  patterns are **excluded from the default set** (they false-positive against
+  identifiers) until added behind configuration.
+- **Audit** (`src/audit/audit.ts`): each tool invocation emits one
+  identifier-only `AuditEvent` (correlation id, tenant, actor, tool, outcome) —
+  never arguments, results, or tokens — through an injectable `AuditSink`. The
+  default sink writes JSON lines to stderr and rejects on write error, so a
+  request is not served unaudited (fail closed). The durable, hash-chained
+  ledger is Step 7.
+- **Correlation IDs** (`src/observability/correlation.ts`): 128-bit CSPRNG
+  identifiers. UUIDv4 is rejected because it carries only 122 random bits,
+  below the project's 128-bit entropy floor for token-like values.
+- **Rate limiting: not implemented.** The Valkey-backed limiter is deferred to
+  Step 5b (it introduces new infrastructure and a dependency, so it is kept as
+  its own slice).
+
 ## 6. Database schema
 
 **Status: Step 4 implemented** (`tenants`, `projects`, `schema_migrations`).
@@ -268,13 +308,15 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 ## 9. Known limitations
 
 - Loopback-only binding; no TLS termination in-repo (put a real proxy/terminator in front for anything beyond local dev).
-- No rate limiting, redaction, audit sink, or mutating-tool persistence yet (Steps 5–7). Read-only persistence landed in Step 4.
+- No rate limiting yet (deferred to Step 5b) and no mutating-tool persistence (Step 6). Redaction, the audit sink, and correlation IDs landed in Step 5; read-only persistence landed in Step 4.
+- Redaction's default set covers secrets, email, and IPv4. Credit-card, phone, and national-ID patterns are intentionally excluded because they false-positive against opaque UUIDs/timestamps; add them behind configuration once tuned.
 - Audience/issuer pins one Keycloak realm; multi-issuer federation is out of scope.
 - `alg` allowlist is RS256/ES256; no JWE/encrypted tokens.
+- The Step 5 audit sink writes JSON lines to stderr; the durable, hash-chained, tamper-evident ledger is Step 7.
 - Audit hash chain (when built) is tamper-evident, not tamper-proof against a database superuser; signed chain-head checkpoints are a possible enhancement.
 - Database integration tests (`test/db.test.ts`) require a Docker daemon; they are skipped where Docker is unavailable (e.g. a Windows box without Docker Desktop) and run for real in CI.
 - `pnpm audit` reports four **moderate** advisories in the dev-only `testcontainers` tree (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver`). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
-- Step 3 (auth wall) merged via PR #4; Step 4 (read-only tools) on `feat/step-4-read-only-tools`, 2026-12-21.
+- Step 3 merged via PR #4, Step 4 merged via PR #6; Step 5 guardrails on `feat/step-5-guardrails`, 2026-12-22.
 
 ## 10. Verification
 

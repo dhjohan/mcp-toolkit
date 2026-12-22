@@ -4,7 +4,7 @@ Single source of truth for agent and human contributors. Keep changes to this fi
 
 ## Current repository state
 
-The repository contains a pnpm workspace and `apps/mcp-server`: a stateless modern MCP server behind an OAuth 2.1 resource-server wall (Keycloak-verified bearer tokens, tenant-claim enforcement, scope-filtered tool registration), exposing read-only tools on localhost only. Steps 1–3 (walking skeleton, protocol hardening, auth wall) are merged to `main`; Step 4 (read-only business tools over PostgreSQL with row-level security) is on `feat/step-4-read-only-tools`; Steps 5–8 (guardrails, HITL writes, audit, hardening) are unimplemented. Do not widen the loopback binding or claim production readiness until a separately reviewed change lands. See `docs/PLAN.md` for sequencing, `ARCHITECTURE.md` for design invariants, `HANDOFF.md` for progress.
+The repository contains a pnpm workspace and `apps/mcp-server`: a stateless modern MCP server behind an OAuth 2.1 resource-server wall (Keycloak-verified bearer tokens, tenant-claim enforcement, scope-filtered tool registration), exposing read-only tools on localhost only. Steps 1–4 (walking skeleton, protocol hardening, auth wall, read-only tenant-scoped tools) are merged to `main`; Step 5 guardrails (output redaction, audit sink, correlation IDs) are on `feat/step-5-guardrails` with the rate limiter deferred to Step 5b; Steps 6–8 (HITL writes, durable audit, hardening) are unimplemented. Do not widen the loopback binding or claim production readiness until a separately reviewed change lands. See `docs/PLAN.md` for sequencing, `ARCHITECTURE.md` for design invariants, `HANDOFF.md` for progress.
 
 ## Commands
 
