@@ -208,9 +208,13 @@ dispatch.
 3. **Approval request:**
    - _Modern clients (2026-07-28):_ an MRTR `input_required` result carrying a URL-mode `inputRequests.approve` entry that points at the approval URL, plus an HMAC-SHA256 `requestState` bound to the authenticated tenant and user with a short TTL. No approval credential enters the model's context.
    - _Legacy clients:_ `{ status: "APPROVAL_REQUIRED", proposalId, expiresAt, approvalUrl, preview }`; free-text fields are framed as untrusted data.
-4. **Retry:** retrying the same `tools/call` with the echoed `requestState` and `inputResponses` returns the proposal's recorded status (`PENDING`, `APPROVED`, …). A `requestState` that is tampered with, expired, or bound to another principal is refused at the protocol seam (`-32602`), and one whose payload no longer matches the tool or arguments is refused by the handler.
+4. **Retry and execution:** retrying the same `tools/call` with the echoed `requestState` and `inputResponses` re-checks the hash against the current arguments, then executes an approved, unexpired proposal in one tenant transaction:
+   - the target row is re-read under lock and compared with the approved preview; any drift marks the proposal `STALE` and aborts with no side effects;
+   - the change is applied, an execution receipt (unique per proposal) is written, and the proposal becomes `EXECUTED` — all in the same transaction;
+   - a concurrent duplicate waits on the proposal lock, sees `EXECUTED`, and is refused (single use);
+   - an expired proposal is marked `EXPIRED` and the call starts a fresh proposal round instead of hard-erroring.
 
-Executing an approved proposal (receipts, TOCTOU re-check) is not implemented yet: no request can change business data through this endpoint.
+A `requestState` that is tampered with, expired, or bound to another principal is refused at the protocol seam (`-32602`). The retry result carries `status` (`EXECUTED`, `STALE`, `PENDING`, …), a `message`, and, when applied, the resulting `project` row (framed as untrusted data).
 
 ## Approval endpoint
 
@@ -233,7 +237,7 @@ Approval URLs carry no credentials. The endpoint has no cookies or ambient crede
 
 ## Not supported (by design)
 
-- Executing approved mutations (Step 6, in progress)
+- Ed25519 approval tokens for non-MRTR clients (Step 6, in progress)
 - HTTP SSE server-initiated streams (`GET /mcp`) beyond the `405` answer
 - Deprecated HTTP+SSE transport
 - `Mcp-Session-Id` session management

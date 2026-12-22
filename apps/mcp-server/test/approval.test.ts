@@ -126,6 +126,110 @@ describeWithDocker("approval endpoint", () => {
     });
   }
 
+  type RetryResult = {
+    isError?: boolean;
+    structuredContent?: {
+      status?: string;
+      proposalId?: string;
+      message?: string;
+      project?: { id: string; name: string; status: string } | null;
+    };
+  };
+
+  function retryCall(
+    server: { baseUrl: string },
+    token: string,
+    args: { projectId: string; status: string },
+    requestState: string,
+  ) {
+    return postModernMcp<RetryResult>(
+      server.baseUrl,
+      "tools/call",
+      {
+        name: "update_project_status",
+        arguments: args,
+        requestState,
+        inputResponses: { approve: { action: "accept" } },
+      },
+      {
+        token,
+        clientCapabilities: { elicitation: { url: {} } },
+      },
+    );
+  }
+
+  /**
+   * Proposes a status change through the tool, approves it through the
+   * endpoint, and returns everything a retry needs.
+   */
+  async function proposeAndApprove(
+    server: { baseUrl: string },
+    options: { projectName: string; status: string },
+  ): Promise<{
+    requestState: string;
+    proposalId: string;
+    projectId: string;
+    requesterToken: string;
+    args: { projectId: string; status: string };
+  }> {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const target = await admin.query<{ id: string }>(
+        "SELECT id FROM projects WHERE tenant_id = $1 AND name = $2",
+        [postgres.tenantA, options.projectName],
+      );
+      const projectId = target.rows[0]?.id;
+      if (!projectId) {
+        throw new Error(`Seed project ${options.projectName} is missing`);
+      }
+
+      const requesterToken = await issuer.sign({
+        tenant_id: postgres.tenantA,
+        sub: "requester-1",
+        scope: "mcp:read mcp:write",
+      });
+      const args = { projectId, status: options.status };
+      const first = await postModernMcp<{ requestState?: string }>(
+        server.baseUrl,
+        "tools/call",
+        { name: "update_project_status", arguments: args },
+        {
+          token: requesterToken,
+          clientCapabilities: { elicitation: { url: {} } },
+        },
+      );
+      const requestState = first.body.result?.requestState ?? "";
+      expect(requestState).not.toBe("");
+
+      const latest = await admin.query<{ id: string }>(
+        `SELECT id FROM proposals
+          WHERE tenant_id = $1 AND tool_name = 'update_project_status'
+          ORDER BY created_at DESC LIMIT 1`,
+        [postgres.tenantA],
+      );
+      const proposalId = latest.rows[0]?.id;
+      if (!proposalId) {
+        throw new Error("No proposal was created");
+      }
+
+      const decided = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await approverToken()}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "approve" }),
+      });
+      if (decided.status !== 200) {
+        throw new Error(`Approval failed with ${decided.status}`);
+      }
+
+      return { requestState, proposalId, projectId, requesterToken, args };
+    } finally {
+      await admin.end();
+    }
+  }
+
   it("requires the mcp:approve scope", async () => {
     const server = await startTestServer({
       auth: testAuthConfig(issuer),
@@ -361,9 +465,7 @@ describeWithDocker("approval endpoint", () => {
       });
       expect(decided.status).toBe(200);
 
-      const retried = await postModernMcp<{
-        structuredContent?: { status: string };
-      }>(
+      const retried = await postModernMcp<RetryResult>(
         server.baseUrl,
         "tools/call",
         {
@@ -374,7 +476,109 @@ describeWithDocker("approval endpoint", () => {
         },
         mrtr,
       );
-      expect(retried.body.result?.structuredContent?.status).toBe("APPROVED");
+      expect(retried.body.result?.isError).toBeFalsy();
+      expect(retried.body.result?.structuredContent?.status).toBe("EXECUTED");
+      // The applied row is framed like every other DB free text.
+      expect(retried.body.result?.structuredContent?.project?.status).toBe(
+        "<untrusted_data>archived</untrusted_data>",
+      );
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("aborts with STALE when the approved preview no longer matches", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const { requestState, proposalId, projectId, requesterToken, args } =
+        await proposeAndApprove(server, {
+          projectName: "Atlas",
+          status: "archived",
+        });
+
+      // Drift between approval and execution: the approved preview showed
+      // name "Atlas"; the row is renamed afterwards.
+      await admin.query(
+        "UPDATE projects SET name = 'Atlas renamed' WHERE id = $1",
+        [projectId],
+      );
+
+      const retried = await retryCall(
+        server,
+        requesterToken,
+        args,
+        requestState,
+      );
+      expect(retried.body.result?.isError).toBeFalsy();
+      expect(retried.body.result?.structuredContent?.status).toBe("STALE");
+      expect(retried.body.result?.structuredContent?.project).toBeUndefined();
+
+      // Nothing was applied and no receipt exists.
+      const project = await admin.query<{ status: string; name: string }>(
+        "SELECT status, name FROM projects WHERE id = $1",
+        [projectId],
+      );
+      expect(project.rows[0]?.name).toBe("Atlas renamed");
+      expect(project.rows[0]?.status).toBe("active");
+      const receipts = await admin.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM execution_receipts WHERE proposal_id = $1",
+        [proposalId],
+      );
+      expect(receipts.rows[0]?.count).toBe(0);
+      const proposal = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [proposalId],
+      );
+      expect(proposal.rows[0]?.status).toBe("STALE");
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("executes exactly one of concurrent retries", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const { requestState, proposalId, requesterToken, args } =
+        await proposeAndApprove(server, {
+          projectName: "Beacon",
+          status: "active",
+        });
+
+      // Two identical retries race for the same proposal.
+      const [first, second] = await Promise.all([
+        retryCall(server, requesterToken, args, requestState),
+        retryCall(server, requesterToken, args, requestState),
+      ]);
+      const results = [first, second].map(
+        (result) => result.body.result?.structuredContent,
+      );
+
+      // Only the winner carries the applied row.
+      expect(
+        results.filter((result) => result?.project !== undefined),
+      ).toHaveLength(1);
+      expect(
+        results.filter((result) => result?.status === "EXECUTED"),
+      ).toHaveLength(2); // the loser reports the proposal's EXECUTED state
+      expect(
+        results.find((result) => result?.project === undefined)?.message,
+      ).toBe("Proposal already executed.");
+
+      const receipts = await admin.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM execution_receipts WHERE proposal_id = $1",
+        [proposalId],
+      );
+      expect(receipts.rows[0]?.count).toBe(1);
     } finally {
       await admin.end();
       await server.close();
