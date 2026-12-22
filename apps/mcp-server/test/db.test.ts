@@ -569,16 +569,8 @@ describeWithDocker("PostgreSQL integration", () => {
       }
 
       const result = await postModernMcp<{
-        structuredContent?: {
-          status: string;
-          proposalId: string;
-          expiresAt: string;
-          preview: {
-            before: { name: string; status: string } | null;
-            after: { status: string } | null;
-            affectedRows: number;
-          };
-        };
+        resultType?: string;
+        requestState?: string;
       }>(
         server.baseUrl,
         "tools/call",
@@ -586,21 +578,16 @@ describeWithDocker("PostgreSQL integration", () => {
           name: "update_project_status",
           arguments: { projectId: project.id, status: "active" },
         },
-        { token },
+        {
+          token,
+          // URL-mode elicitation is how the approval URL reaches the user.
+          clientCapabilities: { elicitation: { url: {} } },
+        },
       );
 
-      const output = result.body.result?.structuredContent;
       expect(result.body.error).toBeUndefined();
-      expect(output?.status).toBe("APPROVAL_REQUIRED");
-      expect(output?.proposalId).toMatch(/^[0-9a-f-]{36}$/);
-      // Free-text DB fields are framed like list_projects output.
-      expect(output?.preview.before?.name).toBe(
-        `${UNTRUSTED_DATA_OPEN}Beacon${UNTRUSTED_DATA_CLOSE}`,
-      );
-      expect(output?.preview.after?.status).toBe(
-        `${UNTRUSTED_DATA_OPEN}active${UNTRUSTED_DATA_CLOSE}`,
-      );
-      expect(output?.preview.affectedRows).toBe(1);
+      expect(result.body.result?.resultType).toBe("input_required");
+      expect(result.body.result?.requestState).toBeTypeOf("string");
 
       // Nothing was written to the business table.
       const unchanged = await admin.query<{ status: string }>(
@@ -616,8 +603,10 @@ describeWithDocker("PostgreSQL integration", () => {
       }>(
         `SELECT status, expires_at BETWEEN now() + interval '4 minutes'
                                        AND now() + interval '6 minutes' AS ttl_ok
-           FROM proposals WHERE id = $1`,
-        [output?.proposalId],
+           FROM proposals
+          WHERE tenant_id = $1 AND tool_name = 'update_project_status'
+          ORDER BY created_at DESC LIMIT 1`,
+        [postgres.tenantA],
       );
       expect(proposal.rows[0]).toEqual({ status: "PENDING", ttl_ok: true });
     } finally {

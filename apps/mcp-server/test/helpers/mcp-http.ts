@@ -89,11 +89,14 @@ export function createRequestId(): number {
   return nextRequestId;
 }
 
-function modernEnvelope(protocolVersion: string) {
+function modernEnvelope(
+  protocolVersion: string,
+  clientCapabilities: Record<string, unknown> = {},
+) {
   return {
     "io.modelcontextprotocol/protocolVersion": protocolVersion,
     "io.modelcontextprotocol/clientInfo": { name: "vitest", version: "1.0.0" },
-    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientCapabilities": clientCapabilities,
   };
 }
 
@@ -112,6 +115,8 @@ export type ModernRequestOptions = {
   nameHeader?: string | null;
   /** Include the modern `_meta` envelope. Defaults to `true`. */
   includeMeta?: boolean;
+  /** Client capabilities declared in the envelope. Defaults to none. */
+  clientCapabilities?: Record<string, unknown>;
   /** Bearer token to authenticate with. Omitted means no `Authorization` header. */
   token?: string;
 };
@@ -161,7 +166,9 @@ export function buildModernRequest(
     method,
     params: {
       ...params,
-      ...(includeMeta ? { _meta: modernEnvelope(metaVersion) } : {}),
+      ...(includeMeta
+        ? { _meta: modernEnvelope(metaVersion, options.clientCapabilities) }
+        : {}),
     },
   };
 

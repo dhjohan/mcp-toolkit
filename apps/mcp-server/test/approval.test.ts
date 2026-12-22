@@ -118,6 +118,14 @@ describeWithDocker("approval endpoint", () => {
     }
   }
 
+  function approverToken(sub = "approver-1"): Promise<string> {
+    return issuer.sign({
+      tenant_id: postgres.tenantA,
+      sub,
+      scope: "mcp:read mcp:approve",
+    });
+  }
+
   it("requires the mcp:approve scope", async () => {
     const server = await startTestServer({
       auth: testAuthConfig(issuer),
@@ -146,11 +154,7 @@ describeWithDocker("approval endpoint", () => {
     });
     try {
       const proposalId = await createPendingProposal();
-      const token = await issuer.sign({
-        tenant_id: postgres.tenantA,
-        sub: "approver-1",
-        scope: "mcp:read mcp:approve",
-      });
+      const token = await approverToken();
 
       const summary = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
         headers: { authorization: `Bearer ${token}` },
@@ -172,10 +176,7 @@ describeWithDocker("approval endpoint", () => {
         body: JSON.stringify({ decision: "approve" }),
       });
       expect(decided.status).toBe(200);
-      expect(await decided.json()).toEqual({
-        status: "APPROVED",
-        proposalId,
-      });
+      expect(await decided.json()).toEqual({ status: "APPROVED", proposalId });
 
       const admin = createPool(postgres.adminUrl);
       try {
@@ -200,11 +201,7 @@ describeWithDocker("approval endpoint", () => {
     try {
       const proposalId = await createPendingProposal();
       // Same subject as the proposal's requester.
-      const token = await issuer.sign({
-        tenant_id: postgres.tenantA,
-        sub: "requester-1",
-        scope: "mcp:read mcp:approve",
-      });
+      const token = await approverToken("requester-1");
 
       const decided = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
         method: "POST",
@@ -245,11 +242,7 @@ describeWithDocker("approval endpoint", () => {
       );
       expect(crossTenant.status).toBe(404);
 
-      const approver = await issuer.sign({
-        tenant_id: postgres.tenantA,
-        sub: "approver-1",
-        scope: "mcp:read mcp:approve",
-      });
+      const approver = await approverToken();
       const post = (decision: string) =>
         fetch(`${server.baseUrl}/approve/${proposalId}`, {
           method: "POST",
@@ -273,11 +266,7 @@ describeWithDocker("approval endpoint", () => {
     });
     try {
       const proposalId = await createPendingProposal();
-      const token = await issuer.sign({
-        tenant_id: postgres.tenantA,
-        sub: "approver-1",
-        scope: "mcp:read mcp:approve",
-      });
+      const token = await approverToken();
       const decided = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
         method: "POST",
         headers: {
@@ -315,6 +304,11 @@ describeWithDocker("approval endpoint", () => {
         scope: "mcp:read mcp:write",
       });
       const args = { projectId, status: "archived" };
+      // URL-mode elicitation must be declared for the MRTR round.
+      const mrtr = {
+        token: requester,
+        clientCapabilities: { elicitation: { url: {} } },
+      };
 
       const first = await postModernMcp<{
         resultType?: string;
@@ -324,7 +318,7 @@ describeWithDocker("approval endpoint", () => {
         server.baseUrl,
         "tools/call",
         { name: "update_project_status", arguments: args },
-        { token: requester },
+        mrtr,
       );
       expect(first.body.result?.resultType).toBe("input_required");
       expect(first.body.result?.requestState).toBeTypeOf("string");
@@ -343,18 +337,14 @@ describeWithDocker("approval endpoint", () => {
           requestState,
           inputResponses: { approve: { action: "accept" } },
         },
-        { token: requester },
+        mrtr,
       );
       expect(pending.body.result?.structuredContent?.status).toBe("PENDING");
       const proposalId = pending.body.result?.structuredContent?.proposalId;
       expect(proposalId).toMatch(/^[0-9a-f-]{36}$/);
 
       // An approver decides out of band.
-      const approver = await issuer.sign({
-        tenant_id: postgres.tenantA,
-        sub: "approver-1",
-        scope: "mcp:read mcp:approve",
-      });
+      const approver = await approverToken();
       const decided = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
         method: "POST",
         headers: {
@@ -376,7 +366,7 @@ describeWithDocker("approval endpoint", () => {
           requestState,
           inputResponses: { approve: { action: "accept" } },
         },
-        { token: requester },
+        mrtr,
       );
       expect(retried.body.result?.structuredContent?.status).toBe("APPROVED");
     } finally {
