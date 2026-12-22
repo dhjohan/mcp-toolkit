@@ -8,9 +8,10 @@ change server behavior, update this document and the tests in the same change.
 token (OAuth 2.1 resource server) and binds only to `127.0.0.1`. A missing,
 invalid, expired, or wrong-audience token is rejected with `401` and a
 `WWW-Authenticate: Bearer` challenge before any MCP dispatch. Tool visibility
-and invocation are gated on a required scope. It is not yet a complete
-authorization boundary — there is no tenant-scoped data access and only one
-read-only tool — and it must not be exposed beyond loopback.
+and invocation are gated on a required scope. When a rate-limit backend is
+configured, authenticated POSTs are also throttled per verified user (see
+Rate limiting). It is not yet a complete authorization boundary — there is no
+mutation path or approval flow — and it must not be exposed beyond loopback.
 
 ## Endpoint
 
@@ -111,10 +112,32 @@ bearer middleware before the SDK sees the request and are not JSON-RPC errors.
 | Legacy `initialize` with unrecognized version         | 200  | none               | Negotiated down to the newest legacy revision the SDK supports (`2025-11-25`)         |
 | Legacy `GET` / `DELETE /mcp`                          | 405  | `-32000`           | No 2025-era session operations; `allow: POST`                                         |
 | Legacy request without dual `Accept` header           | 406  | `-32000`           | Legacy requires `application/json, text/event-stream`                                 |
+| Rate limit exceeded (limiter configured)              | 429  | `-32000`           | `Retry-After` (seconds) and a `rate_limited` audit event; `id: null`                  |
+| Rate-limit backend unavailable                        | 503  | `-32000`           | Fail closed; `Retry-After: 5` and an `error` audit event                              |
 | Any other internal failure                            | 500  | `-32603`           | No internals disclosed                                                                |
 
 Never emitted: stack traces, absolute paths, environment values, or secrets.
-Tool-level failures are in-band results, not transport errors.
+Tool-level failures are in-band results, not transport errors. The `429` and
+`503` rows are the exception: a rate-limit decision rejects the request before
+dispatch, so it is a transport-level answer with `id: null` (the gate never
+parses the body and cannot echo a request id).
+
+## Rate limiting
+
+When `VALKEY_URL` is configured, every authenticated `POST /mcp` consumes one
+token from a per-user token bucket; the SDK's `GET`/`DELETE` handling consumes
+nothing. Buckets are keyed `rl:{tenantId}:{userId}:{tier}` from verified
+principal claims only (`tenant_id`, `sub`, and a scope-derived tier), never
+from client headers or tool arguments, and are implemented as one atomic Lua
+script on the backend.
+
+- `RATE_LIMIT_MAX` (default `60`) is the bucket capacity (burst size).
+- `RATE_LIMIT_WINDOW_SECONDS` (default `60`) is the time to refill an empty
+  bucket.
+
+When `VALKEY_URL` is unset, rate limiting is disabled (development mode).
+Denials emit an identifier-only audit event with `tool: "rate_limit"` and
+`outcome: "rate_limited"`; backend failures emit `outcome: "error"`.
 
 Exact error messages are SDK-provided and may change between SDK releases;
 the HTTP status and JSON-RPC code are the stable contract.
@@ -141,7 +164,7 @@ the HTTP status and JSON-RPC code are the stable contract.
 
 ## Not supported (by design)
 
-- Tenant-scoped data access and mutating tools (Steps 4–6)
+- Mutating tools and approval flows (Steps 6+)
 - HTTP SSE server-initiated streams (`GET /mcp`) beyond the `405` answer
 - Deprecated HTTP+SSE transport
 - `Mcp-Session-Id` session management
@@ -152,13 +175,14 @@ the HTTP status and JSON-RPC code are the stable contract.
 
 The contract above is enforced by tests under `apps/mcp-server/test/`:
 
-| File                          | Covers                                                                                |
-| ----------------------------- | ------------------------------------------------------------------------------------- |
-| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch, bearer-auth enforcement  |
-| `mcp.modern-protocol.test.ts` | Discovery, version negotiation, header/body consistency, tool validation, concurrency |
-| `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs             |
-| `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                           |
-| `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, scope parsing  |
-| `config.test.ts`              | Fail-closed configuration validation                                                  |
+| File                          | Covers                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------- |
+| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch, bearer-auth enforcement          |
+| `mcp.modern-protocol.test.ts` | Discovery, version negotiation, header/body consistency, tool validation, concurrency         |
+| `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs                     |
+| `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                                   |
+| `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, subject, scope parsing |
+| `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                           |
+| `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script             |
 
 All `/mcp` tests build authenticated requests through `test/helpers/auth-fixture.ts` and `test/helpers/oidc.ts`; an unauthenticated request must never reach MCP dispatch. Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.

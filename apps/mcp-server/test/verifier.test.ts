@@ -32,6 +32,7 @@ describe("createTokenVerifier", () => {
     const info = await verifier.verifyAccessToken(token);
 
     expect(info.tenantId).toBe("tenant-a");
+    expect(info.userId).toBe("test-subject");
     expect(info.clientId).toBe("test-client");
     expect(info.scopes).toEqual(["mcp:status"]);
     expect(info.resource).toEqual(new URL(config.resourceUrl));
@@ -107,6 +108,24 @@ describe("createTokenVerifier", () => {
   it("rejects a token with a blank tenant claim", async () => {
     const verifier = createTokenVerifier(config);
     const token = await issuer.sign({ tenant_id: "" });
+
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
+  });
+
+  it("rejects a token without a subject claim", async () => {
+    const verifier = createTokenVerifier(config);
+    const token = await issuer.sign({ sub: undefined });
+
+    await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
+      OAuthError,
+    );
+  });
+
+  it("rejects a token with a blank subject claim", async () => {
+    const verifier = createTokenVerifier(config);
+    const token = await issuer.sign({ sub: "" });
 
     await expect(verifier.verifyAccessToken(token)).rejects.toBeInstanceOf(
       OAuthError,

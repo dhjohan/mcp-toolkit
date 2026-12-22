@@ -8,19 +8,24 @@ import {
 import type { AuthConfig } from "../config.js";
 
 /**
- * A verified access token plus the tenant claim extracted from its payload.
+ * A verified access token plus the identity claims extracted from its payload.
  *
  * `AuthInfo` intentionally carries only the identity fields the SDK surfaces
- * to handlers. The tenant identity lives in a dedicated claim and is carried
- * here so tools can read it from verified claims only, never from arguments.
+ * to handlers. The tenant identity and end-user subject live in dedicated
+ * claims and are carried here so tools and the rate limiter can read them from
+ * verified claims only, never from arguments or client headers.
  */
-export type VerifiedPrincipal = AuthInfo & { tenantId: string };
+export type VerifiedPrincipal = AuthInfo & {
+  tenantId: string;
+  /** End-user subject (`sub`), used for per-user rate-limit keying. */
+  userId: string;
+};
 
 /**
- * Verifier that preserves the tenant-bearing principal. Assignable to the
+ * Verifier that preserves the identity-bearing principal. Assignable to the
  * SDK's `OAuthTokenVerifier` (VerifiedPrincipal extends AuthInfo), while
  * callers typed against this interface — e.g. the tests and future tools —
- * keep access to `tenantId` without casts.
+ * keep access to `tenantId` and `userId` without casts.
  */
 export type VerifiedTokenVerifier = {
   verifyAccessToken(token: string): Promise<VerifiedPrincipal>;
@@ -93,6 +98,14 @@ export function createTokenVerifier(config: AuthConfig): VerifiedTokenVerifier {
         );
       }
 
+      const userId = firstNonEmptyString(payload.sub);
+      if (!userId) {
+        throw new OAuthError(
+          OAuthErrorCode.InvalidToken,
+          "Access token is missing a subject identifier",
+        );
+      }
+
       const expiresAt = payload.exp;
       if (typeof expiresAt !== "number") {
         throw invalidToken();
@@ -116,6 +129,7 @@ export function createTokenVerifier(config: AuthConfig): VerifiedTokenVerifier {
         expiresAt,
         resource: new URL(config.resourceUrl),
         tenantId,
+        userId,
       };
     },
   };
