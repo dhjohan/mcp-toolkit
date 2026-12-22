@@ -65,7 +65,7 @@ transaction-local `app.tenant_id` pinning, keyset pagination, and the
 read-only `list_projects` tool registered only when `DATABASE_URL` is set
 (fail closed). Integration tests use Testcontainers and are Docker-gated.
 
-### Step 5 — Guardrails 🔶 (redaction + audit + correlation IDs merged via PR #8, `9b7fb2f`; hardening + 5b pending)
+### Step 5 — Guardrails ✅ (redaction + audit + correlation IDs via PR #8; rate limiter via PR #10; injection hardening via PR #11)
 
 Redactor (secrets, PII), entropy handling, audit sink, fail-closed behavior.
 
@@ -85,11 +85,13 @@ Delivered so far:
 - **Correlation IDs** (`src/observability/`): 128-bit CSPRNG identifiers
   (UUIDv4 rejected — only 122 bits) for audit/log cross-referencing.
 
-Remaining in Step 5 (before 5b closes): zero-width/bidi Unicode stripping and
-`<untrusted_data>` framing for free-text DB fields (indirect prompt-injection
-mitigation), on top of the existing conservative pattern set.
+- **Untrusted-output hardening** (`src/security/`): invisible format controls
+  (zero-width, bidi overrides/isolates, BOM, including ZWJ/ZWNJ) are stripped
+  from every output string before redaction, and free-text DB fields are framed
+  as `<untrusted_data>…</untrusted_data>` with `&`, `<`, `>` escaped inside
+  (indirect prompt-injection mitigation).
 
-**Step 5b (in progress on `feat/step-5b-rate-limit`)**: the Valkey-backed rate
+**Step 5b (merged via PR #10)**: the Valkey-backed rate
 limiter (needs new infrastructure/dependency; kept as its own slice per the
 small-PR rule).
 Design: atomic Lua token bucket, keyed `rl:{tenantId}:{userId}:{tier}` from the

@@ -17,6 +17,10 @@ import {
 } from "./db/projects.js";
 import { newCorrelationId } from "./observability/correlation.js";
 import { redactStructured } from "./redact/redact.js";
+import {
+  frameUntrustedData,
+  sanitizeStructured,
+} from "./security/untrusted.js";
 
 export const SERVER_NAME = "mcp-guard";
 export const SERVER_VERSION = "0.0.0";
@@ -160,7 +164,21 @@ export function buildServer(
             audit.tenantId,
             (client) => listProjects(client, audit.tenantId, args),
           );
-          const structuredContent = redactStructured(raw);
+          // Free text from the database is untrusted model input: frame it,
+          // strip invisible format controls from every string, and only then
+          // redact. `nextCursor` is base64url, so stripping is a no-op and it
+          // is never framed (it must round-trip byte-for-byte).
+          const framed: ListProjectsOutput = {
+            ...raw,
+            projects: raw.projects.map((project) => ({
+              ...project,
+              name: frameUntrustedData(project.name),
+              status: frameUntrustedData(project.status),
+            })),
+          };
+          const structuredContent = redactStructured(
+            sanitizeStructured(framed),
+          );
           outcome = "ok";
           return {
             content: [

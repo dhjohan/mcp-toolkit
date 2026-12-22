@@ -1,32 +1,30 @@
 # MCP Guard — Handoff for Future Agents
 
-**Updated:** 2026-12-22 · **Branch:** `main` @ `9b7fb2f` (Step 5 merged via PR #8; this refresh rides the `docs/plan-amendment-hitl-audit` PR)
+**Updated:** 2026-12-22 · **Branch:** `main` @ `3a8a55b` (Steps 1–5 and 5b merged; this refresh rides the `sec/step-5-injection-hardening` PR)
 **Read first:** [AGENTS.md](AGENTS.md) (binding rules), [docs/PLAN.md](docs/PLAN.md) (canonical plan), [ARCHITECTURE.md](ARCHITECTURE.md) (structure & invariants), [docs/PROTOCOL.md](docs/PROTOCOL.md) (wire contract)
 
 ## Where things stand
 
 MCP Guard is a security-first MCP server built in steps. Steps 1–5 are merged
-to `main` (Step 5 — redaction, audit sink, correlation IDs — via PR #8,
-`9b7fb2f`). The Valkey rate limiter (Step 5b) is in progress on
-`feat/step-5b-rate-limit`, and the remaining Step 5 hardening (Unicode
-stripping, `<untrusted_data>` framing) is planned as its own small slice.
-Steps 6–8 (HITL writes, durable audit, hardening) have not started. The
-2026-12-21 blueprint review is folded into `docs/PLAN.md` on the
-`docs/plan-amendment-hitl-audit` branch (this PR).
+to `main` (Step 5 guardrails via PR #8, rate limiter via PR #10, docs
+amendment via PR #9), and this PR closes the last Step 5 item: Unicode
+stripping and `<untrusted_data>` framing of free-text tool output. Steps 6–8
+(HITL writes, durable audit, hardening) have not started.
 
 ### Branch / merge state
 
-| Ref                              | Contents                                                                                                        | Status                       |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `main`                           | Governance + walking skeleton + protocol hardening + auth wall + docs + read-only tools; up to date on origin   | Merged; current              |
-| `feat/step-1-walking-skeleton`   | Step 1 — merged via PR #2 (`041f18b`)                                                                           | Merged                       |
-| `feat/step-2-protocol-hardening` | Step 2 — merged via PR #3 (`9fd027e`)                                                                           | Merged                       |
-| `feat/step-3-auth-wall`          | Step 3 — auth wall; merged via PR #4 (`b97d478`)                                                                | Merged                       |
-| `docs/plan-architecture-handoff` | PLAN/ARCHITECTURE/HANDOFF + staleness fixes; merged via PR #5                                                   | Merged                       |
-| `feat/step-4-read-only-tools`    | Step 4 — PostgreSQL data layer, `list_projects`, migrations, Testcontainers tests; merged via PR #6 (`4862eda`) | Merged                       |
-| `feat/step-5-guardrails`         | Step 5 — redactor, audit sink, correlation IDs, fail-closed tool output                                         | Merged via PR #8 (`9b7fb2f`) |
-| `docs/plan-amendment-hitl-audit` | PLAN amendment (2026-12-21 blueprint review) + this state refresh                                               | **This branch; open PR**     |
-| `feat/step-5b-rate-limit`        | Step 5b — Valkey rate limiter (in progress, uncommitted WIP)                                                    | In progress                  |
+| Ref                              | Contents                                                                                                        | Status                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `main`                           | Steps 1–5 + 5b: governance, skeleton, protocol hardening, auth wall, read-only tools, guardrails, rate limiter  | Merged; current               |
+| `feat/step-1-walking-skeleton`   | Step 1 — merged via PR #2 (`041f18b`)                                                                           | Merged                        |
+| `feat/step-2-protocol-hardening` | Step 2 — merged via PR #3 (`9fd027e`)                                                                           | Merged                        |
+| `feat/step-3-auth-wall`          | Step 3 — auth wall; merged via PR #4 (`b97d478`)                                                                | Merged                        |
+| `docs/plan-architecture-handoff` | PLAN/ARCHITECTURE/HANDOFF + staleness fixes; merged via PR #5                                                   | Merged                        |
+| `feat/step-4-read-only-tools`    | Step 4 — PostgreSQL data layer, `list_projects`, migrations, Testcontainers tests; merged via PR #6 (`4862eda`) | Merged                        |
+| `feat/step-5-guardrails`         | Step 5 — redactor, audit sink, correlation IDs, fail-closed tool output                                         | Merged via PR #8 (`9b7fb2f`)  |
+| `docs/plan-amendment-hitl-audit` | PLAN amendment (2026-12-21 blueprint review) + state refresh                                                    | Merged via PR #9 (`c214e32`)  |
+| `feat/step-5b-rate-limit`        | Step 5b — Valkey rate limiter, HTTP gate, audit events, Testcontainers                                          | Merged via PR #10 (`3a8a55b`) |
+| `sec/step-5-injection-hardening` | Unicode stripping + `<untrusted_data>` framing of free-text tool output                                         | **This branch; open PR #11**  |
 
 ### What works today (on `main`)
 
@@ -44,15 +42,17 @@ Everything through Step 4, plus:
   rejects on write error (fail closed).
 - **Correlation IDs** (`src/observability/`): 128-bit CSPRNG identifiers
   (UUIDv4 rejected — 122 bits).
+- **Untrusted-output hardening** (`src/security/`): invisible format controls
+  (zero-width, bidi overrides/isolates, BOM) are stripped from every output
+  string before redaction, and free-text DB fields are framed as
+  `<untrusted_data>…</untrusted_data>` with `&`, `<`, `>` escaped inside.
 - No new runtime dependencies in Step 5 (in-repo modules on `node:crypto` /
   `node:stream`).
 
 ### What does NOT exist yet
 
-- Rate limiting (Valkey) — Step 5b in progress on `feat/step-5b-rate-limit`;
-  remaining Step 5 hardening: zero-width/bidi Unicode stripping and
-  `<untrusted_data>` framing. HITL approvals, receipts, stale-check (Step 6);
-  the durable hash-chained audit ledger (Step 7).
+- HITL approvals, receipts, stale-check (Step 6); the durable hash-chained
+  audit ledger (Step 7).
 - Mutating tools; `proposals`/`execution_receipts`/`audit_events` tables are
   planned but not implemented (see ARCHITECTURE.md §6).
 - Production deployment; the server binds to `127.0.0.1` by design.
@@ -153,16 +153,14 @@ Docker-gated database tests.
 
 ## Immediate next steps
 
-1. Merge `docs/plan-amendment-hitl-audit` (PLAN amendment from the 2026-12-21 blueprint review + this state refresh).
-2. Remaining Step 5 hardening as its own small slice: zero-width/bidi Unicode stripping and `<untrusted_data>` framing for free-text DB fields.
-3. Step 5b — Valkey rate limiter per the amended plan: atomic Lua token bucket keyed `rl:{tenantId}:{userId}:{tier}` from the verified principal, HTTP `429` + `Retry-After`, `RATE_LIMITED` audit events, `ioredis` + a Valkey Testcontainer, fail-closed on backend error.
-4. Step 6 — HITL write path per the amended plan: JCS canonical hashing, Phase A dry-run, Phase B MRTR/Ed25519 approval, Phase C verified execution with receipts and TOCTOU re-check.
-5. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it.
+1. Step 6 — HITL write path per the amended plan: JCS canonical hashing, Phase A dry-run, Phase B MRTR/Ed25519 approval, Phase C verified execution with receipts and TOCTOU re-check.
+2. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it (Step 5 is flipped in this PR).
 
 ## Resolved decisions
 
 - **Step 4 datastore (implemented, PR #6):** PostgreSQL via `node-postgres` (`pg@8.23.1`), plain numbered `.sql` migrations applied by an in-repo advisory-locked runner, RLS **plus** explicit `WHERE tenant_id = $1` predicates, transaction-local `app.tenant_id`. Tests use Testcontainers (`11.14.0`) with a real PostgreSQL and a restricted non-superuser app role. Migrations live at `apps/mcp-server/migrations/`.
 - **Demo domain (implemented):** synthetic `projects` table seeded with two demo tenants to prove tenant isolation end-to-end.
 - **Step 5 guardrails (merged, PR #8):** in-repo redactor (no logging/redaction library dependency) with a conservative default pattern set; fail-closed; correlation IDs via 128-bit CSPRNG (not UUIDv4, which is only 122 bits).
-- **Step 5 rate limiter (deferred, in progress):** Valkey-backed limiting is Step 5b on `feat/step-5b-rate-limit`; the 2026-12-21 review set the design to an atomic Lua token bucket with HTTP `429` + `Retry-After` and `RATE_LIMITED` audit events.
-- **Docs:** PLAN/ARCHITECTURE/HANDOFF landed via PR #5; the Step 3 verification-fix commit merged via PR #4; the 2026-12-21 PLAN amendment + this refresh ride `docs/plan-amendment-hitl-audit`.
+- **Step 5 rate limiter (merged, PR #10):** Valkey-backed token bucket (atomic Lua) keyed from verified claims, HTTP `429`/`503` with `Retry-After`, `rate_limited`/`error` audit events; disabled when `VALKEY_URL` is unset.
+- **Step 5 untrusted-output hardening (PR #11):** full invisible-format strip including ZWJ/ZWNJ (security boundary over cosmetic script/emoji fidelity), framing with every angle bracket escaped, stripping before redaction.
+- **Docs:** PLAN/ARCHITECTURE/HANDOFF landed via PR #5; the Step 3 verification-fix commit merged via PR #4; the 2026-12-21 PLAN amendment merged via PR #9; this refresh rides `sec/step-5-injection-hardening`.

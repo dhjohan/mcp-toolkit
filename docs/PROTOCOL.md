@@ -10,7 +10,9 @@ invalid, expired, or wrong-audience token is rejected with `401` and a
 `WWW-Authenticate: Bearer` challenge before any MCP dispatch. Tool visibility
 and invocation are gated on a required scope. When a rate-limit backend is
 configured, authenticated POSTs are also throttled per verified user (see
-Rate limiting). It is not yet a complete authorization boundary — there is no
+Rate limiting). Tool output is redacted, stripped of invisible format
+controls, and free text is framed as untrusted data (see Tool output
+sanitization). It is not yet a complete authorization boundary — there is no
 mutation path or approval flow — and it must not be exposed beyond loopback.
 
 ## Endpoint
@@ -139,6 +141,22 @@ When `VALKEY_URL` is unset, rate limiting is disabled (development mode).
 Denials emit an identifier-only audit event with `tool: "rate_limit"` and
 `outcome: "rate_limited"`; backend failures emit `outcome: "error"`.
 
+## Tool output sanitization
+
+Every tool result passes through three stages before it reaches a model:
+
+1. **Framing** of free-text database fields: the value is wrapped as
+   `<untrusted_data>…</untrusted_data>`.
+2. **Unicode stripping** of invisible format controls (zero-width characters,
+   bidi overrides and isolates, BOM; including ZWJ/ZWNJ) from every string.
+3. **Redaction** of secrets and PII.
+
+Inside the frame, `&`, `<`, and `>` are escaped (`&amp;`, `&lt;`, `&gt;`), so
+data can never forge a tag: a literal `</untrusted_data>` in the data appears
+as `&lt;/untrusted_data&gt;`. Framing applies to free text (`list_projects`
+`name` and `status`); opaque server-generated values (`id`, `createdAt`) and
+the pagination cursor are never framed, and the cursor round-trips unchanged.
+
 Exact error messages are SDK-provided and may change between SDK releases;
 the HTTP status and JSON-RPC code are the stable contract.
 
@@ -184,5 +202,6 @@ The contract above is enforced by tests under `apps/mcp-server/test/`:
 | `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, subject, scope parsing |
 | `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                           |
 | `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script             |
+| `untrusted.test.ts`           | Unicode stripping, `<untrusted_data>` framing and escaping, structured sanitization           |
 
 All `/mcp` tests build authenticated requests through `test/helpers/auth-fixture.ts` and `test/helpers/oidc.ts`; an unauthenticated request must never reach MCP dispatch. Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.

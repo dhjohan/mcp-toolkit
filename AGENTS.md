@@ -4,7 +4,7 @@ Single source of truth for agent and human contributors. Keep changes to this fi
 
 ## Current repository state
 
-The repository contains a pnpm workspace and `apps/mcp-server`: a stateless modern MCP server behind an OAuth 2.1 resource-server wall (Keycloak-verified bearer tokens, tenant-claim enforcement, scope-filtered tool registration), exposing read-only tools on localhost only. Steps 1–5 (walking skeleton, protocol hardening, auth wall, read-only tenant-scoped tools, guardrails: output redaction, audit sink, correlation IDs) are merged to `main`; the Valkey rate limiter (Step 5b) and the remaining Step 5 hardening (Unicode stripping, `<untrusted_data>` framing) are in flight; Steps 6–8 (HITL writes, durable audit, hardening) are unimplemented. Do not widen the loopback binding or claim production readiness until a separately reviewed change lands. See `docs/PLAN.md` for sequencing, `ARCHITECTURE.md` for design invariants, `HANDOFF.md` for progress.
+The repository contains a pnpm workspace and `apps/mcp-server`: a stateless modern MCP server behind an OAuth 2.1 resource-server wall (Keycloak-verified bearer tokens, tenant-claim enforcement, scope-filtered tool registration), exposing read-only tools on localhost only. Steps 1–5 (walking skeleton, protocol hardening, auth wall, read-only tenant-scoped tools, guardrails: output redaction, audit sink, correlation IDs, Valkey rate limiting, untrusted-output framing) are merged to `main`; Steps 6–8 (HITL writes, durable audit, hardening) are unimplemented. Do not widen the loopback binding or claim production readiness until a separately reviewed change lands. See `docs/PLAN.md` for sequencing, `ARCHITECTURE.md` for design invariants, `HANDOFF.md` for progress.
 
 ## Commands
 
