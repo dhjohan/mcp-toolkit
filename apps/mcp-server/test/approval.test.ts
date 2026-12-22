@@ -320,6 +320,7 @@ describeWithDocker("approval endpoint", () => {
         { name: "update_project_status", arguments: args },
         mrtr,
       );
+      expect(first.body.error).toBeUndefined();
       expect(first.body.result?.resultType).toBe("input_required");
       expect(first.body.result?.requestState).toBeTypeOf("string");
       expect(first.body.result?.inputRequests).toHaveProperty("approve");
@@ -339,6 +340,7 @@ describeWithDocker("approval endpoint", () => {
         },
         mrtr,
       );
+      expect(pending.body.error).toBeUndefined();
       expect(pending.body.result?.structuredContent?.status).toBe("PENDING");
       const proposalId = pending.body.result?.structuredContent?.proposalId;
       expect(proposalId).toMatch(/^[0-9a-f-]{36}$/);
