@@ -341,6 +341,8 @@ describeWithDocker("approval endpoint", () => {
         mrtr,
       );
       expect(pending.body.error).toBeUndefined();
+      // On failure this prints the whole tool result, including the error text.
+      expect(pending.body.result?.isError).toBeFalsy();
       expect(pending.body.result?.structuredContent?.status).toBe("PENDING");
       const proposalId = pending.body.result?.structuredContent?.proposalId;
       expect(proposalId).toMatch(/^[0-9a-f-]{36}$/);
