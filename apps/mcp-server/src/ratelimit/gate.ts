@@ -1,8 +1,11 @@
 import type { NextFunction, Request, Response } from "express";
 import type { AuthInfo } from "@modelcontextprotocol/server";
+import type { Pool } from "pg";
 
 import { emitToolAudit, type AuditSink } from "../audit/audit.js";
+import { appendAuditEvent } from "../audit/ledger.js";
 import { tenantFromPrincipal, userIdFromPrincipal } from "../auth/principal.js";
+import { withTenantTransaction } from "../db/pool.js";
 import { newCorrelationId } from "../observability/correlation.js";
 import {
   RateLimitBackendError,
@@ -25,6 +28,13 @@ export type RateLimitGateOptions = {
   limiter: RateLimiter | undefined;
   /** Audit sink for denial events; undefined only in tests. */
   auditSink: AuditSink | undefined;
+  /**
+   * Pool for the durable audit ledger (Step 7). Denials are recorded on the
+   * chain in their own tenant transaction; a ledger failure propagates, so a
+   * denial is never served unaudited. Undefined when no database is
+   * configured, in which case the stderr sink is the only audit trail.
+   */
+  pool: Pool | undefined;
 };
 
 function rateLimitErrorBody(message: string): {
@@ -53,7 +63,7 @@ function rateLimitErrorBody(message: string): {
  * - Non-POST requests (the 405-answered GET/DELETE): no budget consumed.
  * - Budget exhausted: `429` with `Retry-After` (whole seconds) and a
  *   JSON-RPC error envelope (`id: null`, code `-32000`), plus a `rate_limited`
- *   audit event.
+ *   audit event and — when a database is configured — a durable ledger row.
  * - Backend unavailable: fail closed — `503` with `Retry-After: 5` and an
  *   `error` audit event. An unreachable limiter is never a free pass.
  */
@@ -61,7 +71,7 @@ export function createRateLimitGate(
   options: RateLimitGateOptions,
 ): (request: Request, response: Response, next: NextFunction) => Promise<void> {
   return async (request, response, next) => {
-    const { limiter, auditSink } = options;
+    const { limiter, auditSink, pool } = options;
     if (limiter === undefined || request.method !== "POST") {
       next();
       return;
@@ -117,6 +127,22 @@ export function createRateLimitGate(
         tool: RATE_LIMIT_AUDIT_TOOL,
         outcome: "rate_limited",
       });
+      // Durable record of the denial (Step 7). Fail closed: if the chain
+      // write fails the error propagates and the client gets a 500 rather
+      // than an unaudited 429.
+      if (pool !== undefined) {
+        await withTenantTransaction(pool, tenantId, (client) =>
+          appendAuditEvent(client, {
+            tenantId,
+            actorUserId: userId,
+            clientId: actor,
+            toolName: RATE_LIMIT_AUDIT_TOOL,
+            sanitizedArgs: {},
+            policyDecision: "rate_limited",
+            redactedCount: 0,
+          }),
+        );
+      }
       response.set("Retry-After", String(decision.retryAfterSeconds ?? 1));
       response.status(429).json(rateLimitErrorBody("Rate limit exceeded"));
       return;

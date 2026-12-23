@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 
 import type { ServerContext } from "@modelcontextprotocol/server";
+import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createApprovalStateCodec } from "../src/approval/state.js";
@@ -116,6 +117,25 @@ describeWithDocker("approval endpoint", () => {
     } finally {
       await admin.end();
     }
+  }
+
+  /**
+   * Policy decisions recorded on the audit chain for one proposal, in chain
+   * order. Every lifecycle transaction appends its own row, so this list is
+   * the proposal's audited history: `proposal_created` when the dry run is
+   * persisted, `approved`/`rejected` for the decision, and `allowed`,
+   * `stale_preview`, or `proposal_expired` for the execution outcome.
+   */
+  async function ledgerDecisions(
+    admin: Pool,
+    proposalId: string,
+  ): Promise<string[]> {
+    const result = await admin.query<{ policy_decision: string }>(
+      `SELECT policy_decision FROM audit.audit_events
+        WHERE proposal_id = $1 ORDER BY seq_id ASC`,
+      [proposalId],
+    );
+    return result.rows.map((row) => row.policy_decision);
   }
 
   function approverToken(sub = "approver-1"): Promise<string> {
@@ -289,6 +309,8 @@ describeWithDocker("approval endpoint", () => {
           [proposalId],
         );
         expect(row.rows[0]?.status).toBe("APPROVED");
+        // The decision is on the chain, committed with the state change.
+        expect(await ledgerDecisions(admin, proposalId)).toEqual(["approved"]);
       } finally {
         await admin.end();
       }
@@ -316,6 +338,18 @@ describeWithDocker("approval endpoint", () => {
         body: JSON.stringify({ decision: "approve" }),
       });
       expect(decided.status).toBe(403);
+
+      // The denial is on the chain even though the decision transaction
+      // rolled back with the throw: it is recorded in its own tenant
+      // transaction, fail closed.
+      const admin = createPool(postgres.adminUrl);
+      try {
+        expect(await ledgerDecisions(admin, proposalId)).toEqual([
+          "denied_separation_of_duties",
+        ]);
+      } finally {
+        await admin.end();
+      }
     } finally {
       await server.close();
     }
@@ -482,6 +516,15 @@ describeWithDocker("approval endpoint", () => {
       expect(retried.body.result?.structuredContent?.project?.status).toBe(
         "<untrusted_data>archived</untrusted_data>",
       );
+
+      // The full lifecycle is on the chain: creation, decision, execution —
+      // each row committed with the state change it describes. The pending
+      // retry added nothing (a CONFLICT answer changes no state).
+      expect(await ledgerDecisions(admin, proposalId ?? "")).toEqual([
+        "proposal_created",
+        "approved",
+        "allowed",
+      ]);
     } finally {
       await admin.end();
       await server.close();
@@ -545,7 +588,16 @@ describeWithDocker("approval endpoint", () => {
       );
       expect(proposal.rows[0]?.status).toBe("STALE");
 
-      await admin.query("DELETE FROM proposals WHERE id = $1", [proposalId]);
+      // The abort is audited: the stale decision shares the execution
+      // transaction that marked the proposal terminal.
+      expect(await ledgerDecisions(admin, proposalId)).toEqual([
+        "proposal_created",
+        "approved",
+        "stale_preview",
+      ]);
+
+      // The proposal stays: audit rows reference it and the ledger is
+      // append-only, so a referenced proposal is never deleted.
       await admin.query("DELETE FROM projects WHERE id = $1", [staleProjectId]);
     } finally {
       await admin.end();
@@ -591,6 +643,14 @@ describeWithDocker("approval endpoint", () => {
         [proposalId],
       );
       expect(receipts.rows[0]?.count).toBe(1);
+
+      // Exactly one execution means exactly one "allowed" ledger row: the
+      // loser saw EXECUTED and added nothing to the chain.
+      expect(await ledgerDecisions(admin, proposalId)).toEqual([
+        "proposal_created",
+        "approved",
+        "allowed",
+      ]);
     } finally {
       await admin.end();
       await server.close();
@@ -635,6 +695,13 @@ describeWithDocker("approval endpoint", () => {
         [proposalId],
       );
       expect(proposal.rows[0]?.status).toBe("APPROVED");
+
+      // The swap was refused at the protocol seam, so nothing new is on the
+      // chain for this proposal.
+      expect(await ledgerDecisions(admin, proposalId)).toEqual([
+        "proposal_created",
+        "approved",
+      ]);
     } finally {
       await admin.end();
       await server.close();

@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 
+import { appendAuditEvent } from "../audit/ledger.js";
 import { withTenantTransaction } from "../db/pool.js";
 import type { ProposalStatus } from "../db/proposals.js";
 
@@ -19,6 +20,8 @@ export type DecideProposalInput = {
   proposalId: string;
   /** Approver subject from the verified principal. */
   approverUserId: string;
+  /** MCP client identifier of the approver, for the audit ledger. */
+  clientId: string;
   decision: ApprovalDecision;
 };
 
@@ -69,6 +72,16 @@ export async function decideProposal(
           WHERE tenant_id = $1 AND id = $2`,
         [input.tenantId, input.proposalId],
       );
+      await appendAuditEvent(client, {
+        tenantId: input.tenantId,
+        actorUserId: input.approverUserId,
+        clientId: input.clientId,
+        toolName: "approval_decision",
+        sanitizedArgs: { decision: input.decision },
+        policyDecision: "proposal_expired",
+        redactedCount: 0,
+        proposalId: input.proposalId,
+      });
       return { status: "EXPIRED" };
     }
 
@@ -77,6 +90,9 @@ export async function decideProposal(
     }
 
     if (proposal.requester_user_id === input.approverUserId) {
+      // The transaction rolls back with this throw, so the denial cannot be
+      // recorded here; the caller records it on the chain in its own
+      // transaction (fail closed) before answering 403.
       throw new SeparationOfDutiesError();
     }
 
@@ -89,6 +105,19 @@ export async function decideProposal(
         WHERE tenant_id = $1 AND id = $2`,
       [input.tenantId, input.proposalId, nextStatus, input.approverUserId],
     );
+    // The decision and its audit row commit together: a recorded decision can
+    // never exist without its chain entry.
+    await appendAuditEvent(client, {
+      tenantId: input.tenantId,
+      actorUserId: input.approverUserId,
+      clientId: input.clientId,
+      toolName: "approval_decision",
+      sanitizedArgs: { decision: input.decision },
+      policyDecision: input.decision === "approve" ? "approved" : "rejected",
+      redactedCount: 0,
+      proposalId: input.proposalId,
+      approverId: input.approverUserId,
+    });
     return { status: nextStatus, proposalId: input.proposalId };
   });
 }

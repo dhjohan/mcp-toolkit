@@ -115,7 +115,7 @@ bearer middleware before the SDK sees the request and are not JSON-RPC errors.
 | Legacy `initialize` with unrecognized version         | 200  | none               | Negotiated down to the newest legacy revision the SDK supports (`2025-11-25`)         |
 | Legacy `GET` / `DELETE /mcp`                          | 405  | `-32000`           | No 2025-era session operations; `allow: POST`                                         |
 | Legacy request without dual `Accept` header           | 406  | `-32000`           | Legacy requires `application/json, text/event-stream`                                 |
-| Rate limit exceeded (limiter configured)              | 429  | `-32000`           | `Retry-After` (seconds) and a `rate_limited` audit event; `id: null`                  |
+| Rate limit exceeded (limiter configured)              | 429  | `-32000`           | `Retry-After` (seconds), a `rate_limited` audit event, and a ledger row; `id: null`   |
 | Rate-limit backend unavailable                        | 503  | `-32000`           | Fail closed; `Retry-After: 5` and an `error` audit event                              |
 | Any other internal failure                            | 500  | `-32603`           | No internals disclosed                                                                |
 
@@ -233,7 +233,28 @@ A `requestState` that is tampered with, expired, or bound to another principal i
 | Browser `Origin` header does not match this server | 403  |
 | Malformed body                                     | 400  |
 
-Approval URLs carry no credentials. The endpoint has no cookies or ambient credentials (bearer tokens only), so classic CSRF does not apply; the `Origin` check is defense in depth until the Step 7 console adds SameSite cookie sessions.
+Approval URLs carry no credentials. The endpoint has no cookies or ambient credentials (bearer tokens only), so classic CSRF does not apply; the `Origin` check is defense in depth (the Step 7 console holds its bearer token in `sessionStorage` and sends it the same way, so this check stays).
+
+## Durable audit ledger (Step 7)
+
+When `DATABASE_URL` is set, every audited operation is recorded in an append-only, hash-chained ledger (`audit.audit_events`, same database as the business data) in addition to the identifier-only stderr audit line. The wire contract is unchanged — same tools, same responses — but the ledger adds one behavioral rule: **ledger writes fail closed**. If a chain row cannot be written, the operation it describes does not commit (or is not served at all).
+
+What is recorded, each in the same transaction as the state it describes where one exists:
+
+| Event                                                      | `tool_name`             | `policy_decision`                             |
+| ---------------------------------------------------------- | ----------------------- | --------------------------------------------- |
+| Read-only tool call (`get_server_status`, `list_projects`) | the tool name           | `allowed`                                     |
+| Dry-run proposal persisted                                 | `update_project_status` | `proposal_created`                            |
+| Approval decision recorded                                 | `approval_decision`     | `approved`, `rejected`, or `proposal_expired` |
+| Self-approval refused (own transaction)                    | `approval_decision`     | `denied_separation_of_duties`                 |
+| Approved proposal executed                                 | `update_project_status` | `allowed`                                     |
+| Execution aborted (drift/argument swap)                    | `update_project_status` | `stale_preview`                               |
+| Proposal expired at decision/execution                     | (as above)              | `proposal_expired`                            |
+| Rate-limit denial (own transaction)                        | `rate_limit`            | `rate_limited`                                |
+
+Every row stores the verified principal's tenant, user, and client id, the **redacted** arguments with a replacement count, and hashes: `row_hash` covers the RFC 8785 canonical serialization of the row's fields, and `prev_hash` links it to its predecessor (genesis: 64 zeros). `prev_hash` is `UNIQUE`, so a fork is a constraint violation; appends are serialized by a transaction-scoped advisory lock. The table is append-only at three levels (no UPDATE/DELETE/TRUNCATE grants, row triggers, a TRUNCATE statement trigger).
+
+Chain semantics: verification walks existing rows in `seq_id` order; gaps in `seq_id` are allowed (a rolled-back append burns a sequence value) — the chain is over the rows that exist. Tamper-evident, not tamper-proof: a superuser can rewrite history; off-system witnesses of the chain head limit tail truncation. Without `DATABASE_URL` there is no ledger and the stderr sink is the only audit trail; `get_server_status` and the approval endpoint behave as before.
 
 ## Not supported (by design)
 
@@ -247,17 +268,18 @@ Approval URLs carry no credentials. The endpoint has no cookies or ambient crede
 
 The contract above is enforced by tests under `apps/mcp-server/test/`:
 
-| File                          | Covers                                                                                                           |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch, bearer-auth enforcement                             |
-| `mcp.modern-protocol.test.ts` | Discovery, version negotiation, header/body consistency, tool validation, concurrency                            |
-| `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs                                        |
-| `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                                                      |
-| `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, subject, scope parsing                    |
-| `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                                              |
-| `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script                                |
-| `untrusted.test.ts`           | Unicode stripping, `<untrusted_data>` framing and escaping, structured sanitization                              |
-| `scopes.test.ts`              | Scope metadata, discovery filtering, `403 insufficient_scope` invocation gate                                    |
-| `approval.test.ts`            | requestState binding/tamper rejection, approval endpoint (scope, SoD, tenant, conflict, origin), MRTR round trip |
+| File                          | Covers                                                                                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcp.integration.test.ts`     | Walking-skeleton behavior, missing `_meta`, header mismatch, bearer-auth enforcement                                                                        |
+| `mcp.modern-protocol.test.ts` | Discovery, version negotiation, header/body consistency, tool validation, concurrency                                                                       |
+| `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs                                                                                   |
+| `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                                                                                                 |
+| `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, subject, scope parsing                                                               |
+| `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                                                                                         |
+| `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script                                                                           |
+| `untrusted.test.ts`           | Unicode stripping, `<untrusted_data>` framing and escaping, structured sanitization                                                                         |
+| `scopes.test.ts`              | Scope metadata, discovery filtering, `403 insufficient_scope` invocation gate                                                                               |
+| `approval.test.ts`            | requestState binding/tamper rejection, approval endpoint (scope, SoD, tenant, conflict, origin), MRTR round trip, ledger rows across the proposal lifecycle |
+| `audit-ledger.test.ts`        | Hash-chain writer: genesis/linking, concurrent-append serialization, append-only enforcement, fail-closed canonicalization, read-tool ledger rows           |
 
 All `/mcp` tests build authenticated requests through `test/helpers/auth-fixture.ts` and `test/helpers/oidc.ts`; an unauthenticated request must never reach MCP dispatch. Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.

@@ -8,6 +8,7 @@ import {
   type AuditOutcome,
   type AuditSink,
 } from "../audit/audit.js";
+import { appendAuditEvent } from "../audit/ledger.js";
 import {
   hasScope,
   tenantFromPrincipal,
@@ -15,6 +16,7 @@ import {
 } from "../auth/principal.js";
 import { MCP_APPROVE_SCOPE } from "../auth/scopes.js";
 import { sendInsufficientScope } from "../auth/scope-gate.js";
+import { withTenantTransaction } from "../db/pool.js";
 import { newCorrelationId } from "../observability/correlation.js";
 import { redactStructured } from "../redact/redact.js";
 import {
@@ -72,8 +74,9 @@ function framePreview(value: unknown): unknown {
  * Both require `mcp:approve`; the tenant and approver identity come only from
  * the verified principal. There are no cookies or ambient credentials, so the
  * POST is not CSRF-able in the classic sense; a browser-sent `Origin` is still
- * required to match this server when present (defense in depth until the Step
- * 7 console adds SameSite cookie sessions).
+ * required to match this server when present (defense in depth — the Step 7
+ * console holds its bearer token in sessionStorage and sends it the same way,
+ * so this check stays).
  */
 export function createApprovalRouter(options: ApprovalRouterOptions): Router {
   const router = Router();
@@ -166,6 +169,7 @@ export function createApprovalRouter(options: ApprovalRouterOptions): Router {
         tenantId,
         proposalId,
         approverUserId: userIdFromPrincipal(principal),
+        clientId: actor,
         decision: parsed.data.decision,
       });
 
@@ -187,6 +191,24 @@ export function createApprovalRouter(options: ApprovalRouterOptions): Router {
       }
     } catch (error) {
       if (error instanceof SeparationOfDutiesError) {
+        // The decision transaction rolled back with the throw, so the denial
+        // cannot share it. Record it on the chain in its own tenant
+        // transaction; a ledger failure propagates (fail closed) rather than
+        // serving an unaudited denial.
+        const approverUserId = userIdFromPrincipal(principal);
+        await withTenantTransaction(options.pool, tenantId, (client) =>
+          appendAuditEvent(client, {
+            tenantId,
+            actorUserId: approverUserId,
+            clientId: actor,
+            toolName: APPROVAL_AUDIT_TOOL,
+            sanitizedArgs: { decision: parsed.data.decision },
+            policyDecision: "denied_separation_of_duties",
+            redactedCount: 0,
+            proposalId,
+            approverId: approverUserId,
+          }),
+        );
         response.status(403).json({ error: "separation_of_duties" });
         return;
       }

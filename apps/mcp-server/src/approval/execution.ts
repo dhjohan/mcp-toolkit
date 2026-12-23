@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { z } from "zod";
 
+import { appendAuditEvent } from "../audit/ledger.js";
 import { withTenantTransaction } from "../db/pool.js";
 import type { ProposalStatus } from "../db/proposals.js";
 import {
@@ -8,6 +9,7 @@ import {
   type ProjectPreviewRow,
   type UpdateProjectStatusInput,
 } from "../db/projects.js";
+import { redactStructuredCounted } from "../redact/redact.js";
 
 const previewRowSchema = z
   .object({ id: z.string(), name: z.string(), status: z.string() })
@@ -19,6 +21,8 @@ export type ExecuteProposalInput = {
   proposalId: string;
   /** Subject of the caller resuming the approval round. */
   executedBy: string;
+  /** MCP client identifier of the caller, for the audit ledger. */
+  clientId: string;
   /** Hash recomputed from the current request; must equal the proposal's. */
   canonicalArgsHash: string;
   args: UpdateProjectStatusInput;
@@ -42,6 +46,7 @@ type LockedProposal = {
   canonical_args_hash: string;
   before_preview: unknown;
   after_preview: unknown;
+  approved_by: string | null;
   expired: boolean;
 };
 
@@ -61,8 +66,9 @@ type LockedProposal = {
  * 4. TOCTOU close: the target row is re-read under lock and compared with the
  *    approved before-preview. Any drift (changed, deleted, or newly matching
  *    rows) marks the proposal `STALE` and aborts before mutating.
- * 5. The mutation, the execution receipt, and the `EXECUTED` transition commit
- *    together or not at all.
+ * 5. The mutation, the execution receipt, the `EXECUTED` transition, and the
+ *    audit-ledger row commit together or not at all. Terminal aborts (STALE,
+ *    EXPIRED) are recorded on the chain in the same transaction.
  *
  * The Valkey nonce fence from the plan is deliberately absent: it is an
  * accelerator only, and PostgreSQL alone already provides exactly-once.
@@ -72,9 +78,14 @@ export async function executeProjectStatusChange(
   input: ExecuteProposalInput,
 ): Promise<ExecuteProposalResult> {
   return withTenantTransaction(pool, input.tenantId, async (client) => {
+    const startedAt = Date.now();
+    // Redact once, up front: the same sanitized value and count are stored on
+    // every ledger row this transaction may append.
+    const sanitized = redactStructuredCounted(input.args);
+
     const found = await client.query<LockedProposal>(
       `SELECT id, status, tool_name, canonical_args_hash, before_preview,
-              after_preview, expires_at <= now() AS expired
+              after_preview, approved_by, expires_at <= now() AS expired
          FROM proposals
         WHERE tenant_id = $1 AND id = $2
         FOR UPDATE`,
@@ -85,19 +96,40 @@ export async function executeProjectStatusChange(
       return { status: "NOT_FOUND" };
     }
 
-    const markTerminal = async (status: "EXPIRED" | "STALE") => {
+    /**
+     * Moves the proposal to a terminal state and records the decision on the
+     * audit chain in the SAME transaction: the state change and its audit
+     * row commit or roll back together, so a terminal state can never exist
+     * unaudited.
+     */
+    const markTerminal = async (
+      status: "EXPIRED" | "STALE",
+      policyDecision: string,
+    ) => {
       await client.query(
         `UPDATE proposals SET status = $3
           WHERE tenant_id = $1 AND id = $2`,
         [input.tenantId, input.proposalId, status],
       );
+      await appendAuditEvent(client, {
+        tenantId: input.tenantId,
+        actorUserId: input.executedBy,
+        clientId: input.clientId,
+        toolName: "update_project_status",
+        sanitizedArgs: sanitized.value,
+        policyDecision,
+        redactedCount: sanitized.redactedCount,
+        proposalId: input.proposalId,
+        approverId: proposal.approved_by,
+        latencyMs: Date.now() - startedAt,
+      });
     };
 
     if (
       (proposal.status === "PENDING" || proposal.status === "APPROVED") &&
       proposal.expired
     ) {
-      await markTerminal("EXPIRED");
+      await markTerminal("EXPIRED", "proposal_expired");
       return { status: "EXPIRED", proposalId: input.proposalId };
     }
 
@@ -113,7 +145,7 @@ export async function executeProjectStatusChange(
       proposal.tool_name !== "update_project_status" ||
       proposal.canonical_args_hash !== input.canonicalArgsHash
     ) {
-      await markTerminal("STALE");
+      await markTerminal("STALE", "stale_preview");
       return {
         status: "STALE",
         proposalId: input.proposalId,
@@ -128,7 +160,7 @@ export async function executeProjectStatusChange(
       .nullable()
       .safeParse(proposal.before_preview);
     if (!approvedBefore.success) {
-      await markTerminal("STALE");
+      await markTerminal("STALE", "stale_preview");
       return {
         status: "STALE",
         proposalId: input.proposalId,
@@ -143,7 +175,7 @@ export async function executeProjectStatusChange(
     );
     const currentRow = current.rows[0] ?? null;
     if (!sameRow(currentRow, approvedBefore.data)) {
-      await markTerminal("STALE");
+      await markTerminal("STALE", "stale_preview");
       return {
         status: "STALE",
         proposalId: input.proposalId,
@@ -157,7 +189,7 @@ export async function executeProjectStatusChange(
       input.args,
     );
     if (applied.affectedRows !== 1) {
-      await markTerminal("STALE");
+      await markTerminal("STALE", "stale_preview");
       return {
         status: "STALE",
         proposalId: input.proposalId,
@@ -185,6 +217,22 @@ export async function executeProjectStatusChange(
         WHERE tenant_id = $1 AND id = $2`,
       [input.tenantId, input.proposalId],
     );
+
+    // The audit row commits with the mutation and the receipt: mutation,
+    // receipt, and audit record are one atomic outcome, so the chain can
+    // never miss an execution that happened.
+    await appendAuditEvent(client, {
+      tenantId: input.tenantId,
+      actorUserId: input.executedBy,
+      clientId: input.clientId,
+      toolName: "update_project_status",
+      sanitizedArgs: sanitized.value,
+      policyDecision: "allowed",
+      redactedCount: sanitized.redactedCount,
+      proposalId: input.proposalId,
+      approverId: proposal.approved_by,
+      latencyMs: Date.now() - startedAt,
+    });
 
     return {
       status: "EXECUTED",

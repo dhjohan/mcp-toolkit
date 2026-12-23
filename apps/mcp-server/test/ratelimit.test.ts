@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { AuditEvent, AuditSink } from "../src/audit/audit.js";
+import { createPool } from "../src/db/pool.js";
 import {
   rateLimitKey,
   RateLimitBackendError,
@@ -21,6 +22,7 @@ import {
 } from "./helpers/mcp-http.js";
 import { testAuthConfig } from "./helpers/auth-fixture.js";
 import { startTestIssuer, type TestIssuer } from "./helpers/oidc.js";
+import { startPostgres, type PostgresFixture } from "./helpers/postgres.js";
 import { startValkey, type ValkeyFixture } from "./helpers/valkey.js";
 
 /**
@@ -504,6 +506,74 @@ describeWithDocker("Valkey-backed token bucket (real Lua script)", () => {
       expect(decisions.filter((decision) => decision.allowed)).toHaveLength(3);
     } finally {
       await backend.close();
+    }
+  });
+});
+
+describeWithDocker("rate-limit denial ledger", () => {
+  let postgres: PostgresFixture;
+  let issuer: TestIssuer;
+
+  beforeAll(async () => {
+    postgres = await startPostgres();
+    issuer = await startTestIssuer();
+  }, 180_000);
+
+  afterAll(async () => {
+    await postgres?.close();
+    await issuer?.close();
+  }, 30_000);
+
+  it("records the denial on the audit chain when a database is configured", async () => {
+    const store = createFakeStore();
+    const limiter = new TokenBucketRateLimiter(store, {
+      capacity: 1,
+      windowMs: 60_000,
+    });
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+      rateLimiter: limiter,
+    });
+    const token = await issuer.sign({ tenant_id: postgres.tenantA });
+
+    try {
+      // The first call consumes the only token and is allowed (it also writes
+      // its own tool-call ledger row, which the filter below excludes).
+      const allowed = await postModernMcp(
+        server.baseUrl,
+        "tools/call",
+        { name: "get_server_status", arguments: {} },
+        { token },
+      );
+      expect(allowed.response.status).toBe(200);
+
+      // The second call exceeds the budget.
+      const denied = await postModernMcp(
+        server.baseUrl,
+        "tools/call",
+        { name: "get_server_status", arguments: {} },
+        { token },
+      );
+      expect(denied.response.status).toBe(429);
+
+      // The denial is on the chain, committed before the 429 is served.
+      const admin = createPool(postgres.adminUrl);
+      try {
+        const rows = await admin.query<{ policy_decision: string }>(
+          `SELECT policy_decision FROM audit.audit_events
+            WHERE tool_name = $1 AND tenant_id = $2
+            ORDER BY seq_id ASC`,
+          [RATE_LIMIT_AUDIT_TOOL, postgres.tenantA],
+        );
+        expect(rows.rows.map((row) => row.policy_decision)).toEqual([
+          "rate_limited",
+        ]);
+      } finally {
+        await admin.end();
+      }
+    } finally {
+      await server.close();
     }
   });
 });
