@@ -12,6 +12,7 @@ import {
 import { createApprovalRouter } from "./approval/routes.js";
 import { createApprovalStateCodec } from "./approval/state.js";
 import { createAuditSink, type AuditSink } from "./audit/audit.js";
+import { createAuditRouter } from "./audit/routes.js";
 import { createScopeGate } from "./auth/scope-gate.js";
 import { supportedScopes, toolScopes } from "./auth/scopes.js";
 import { createTokenVerifier } from "./auth/verifier.js";
@@ -154,8 +155,9 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
     void handleMcp(request, response, request.body);
   });
 
-  // Approval endpoint (Step 6). Requires the same bearer wall as /mcp and a
-  // database; without DATABASE_URL the route is not mounted at all.
+  // Approval endpoint (Step 6) and audit read API (Step 7). Both require the
+  // same bearer wall as /mcp and a database; without DATABASE_URL neither is
+  // mounted at all.
   if (pool) {
     app.use(
       "/approve",
@@ -173,6 +175,18 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
         resourceMetadataUrl: metadataUrl,
         allowedOrigin: resourceUrl.origin,
       }),
+    );
+    app.use(
+      "/api/audit",
+      requireBearerAuth({
+        verifier,
+        expectedResource: resourceUrl,
+        resourceMetadataUrl: metadataUrl,
+      }),
+    );
+    app.use(
+      "/api/audit",
+      createAuditRouter({ pool, resourceMetadataUrl: metadataUrl }),
     );
   }
 

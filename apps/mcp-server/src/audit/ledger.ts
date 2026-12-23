@@ -86,6 +86,59 @@ export function computeAuditRowHash(fields: AuditRowFields): string {
     .digest("hex");
 }
 
+/** Column list for full reads of `audit.audit_events`, in table order. */
+export const AUDIT_EVENT_COLUMNS = `seq_id, event_id, occurred_at_us, tenant_id,
+       actor_user_id, client_id, tool_name, sanitized_args, policy_decision,
+       redacted_count, proposal_id, approver_id, latency_ms, prev_hash,
+       row_hash` as const;
+
+/**
+ * One `audit.audit_events` row as returned by pg. BIGINT columns arrive as
+ * decimal strings; `sanitized_args` is parsed JSONB.
+ */
+export type AuditEventRow = {
+  seq_id: string;
+  event_id: string;
+  occurred_at_us: string;
+  tenant_id: string;
+  actor_user_id: string;
+  client_id: string;
+  tool_name: string;
+  sanitized_args: unknown;
+  policy_decision: string;
+  redacted_count: number;
+  proposal_id: string | null;
+  approver_id: string | null;
+  latency_ms: number | null;
+  prev_hash: string;
+  row_hash: string;
+};
+
+/**
+ * Inverse of the writer's field assembly: the hash input for a stored row.
+ * Chain verification must use this mapping and {@link computeAuditRowHash}
+ * so the recomputed hash is byte-identical to the one computed on the way
+ * in — never a second serialization.
+ */
+export function auditEventFieldsFromRow(row: AuditEventRow): AuditRowFields {
+  return {
+    seqId: row.seq_id,
+    eventId: row.event_id,
+    occurredAtUs: row.occurred_at_us,
+    tenantId: row.tenant_id,
+    actorUserId: row.actor_user_id,
+    clientId: row.client_id,
+    toolName: row.tool_name,
+    sanitizedArgs: row.sanitized_args,
+    policyDecision: row.policy_decision,
+    redactedCount: row.redacted_count,
+    proposalId: row.proposal_id,
+    approverId: row.approver_id,
+    latencyMs: row.latency_ms,
+    prevHash: row.prev_hash,
+  };
+}
+
 /** Caller-supplied fields of one ledger row; the rest is generated here. */
 export type AppendAuditEventInput = {
   /** Tenant from the verified principal. */
