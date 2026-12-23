@@ -1,0 +1,417 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+
+import type { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  AUDIT_GENESIS_HASH,
+  appendAuditEvent,
+  computeAuditRowHash,
+  type AppendAuditEventInput,
+  type AuditRowFields,
+} from "../src/audit/ledger.js";
+import { canonicalize, CanonicalizationError } from "../src/canonical/jcs.js";
+import { createPool, withTenantTransaction } from "../src/db/pool.js";
+import {
+  REDACTED,
+  redactStructured,
+  redactStructuredCounted,
+} from "../src/redact/redact.js";
+import { fakeSecrets } from "./helpers/fake-secrets.js";
+import { startPostgres, type PostgresFixture } from "./helpers/postgres.js";
+
+/**
+ * True when a local Docker daemon is reachable. The ledger tests need
+ * PostgreSQL; they are skipped without it but run for real in CI.
+ */
+function dockerAvailable(): boolean {
+  try {
+    execFileSync("docker", ["info"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const describeWithDocker = dockerAvailable() ? describe : describe.skip;
+
+/** SHA-256 (lowercase hex) recomputed independently of the ledger module. */
+function independentHash(fields: AuditRowFields): string {
+  return createHash("sha256")
+    .update(canonicalize(fields), "utf8")
+    .digest("hex");
+}
+
+describe("audit row hashing", () => {
+  const fields: AuditRowFields = {
+    seqId: "1",
+    eventId: "11111111-1111-4111-8111-111111111111",
+    occurredAtUs: "1766000000000000",
+    tenantId: "tenant-a",
+    actorUserId: "user-1",
+    clientId: "client-a",
+    toolName: "list_projects",
+    sanitizedArgs: { limit: 10 },
+    policyDecision: "allowed",
+    redactedCount: 0,
+    proposalId: null,
+    approverId: null,
+    latencyMs: null,
+    prevHash: AUDIT_GENESIS_HASH,
+  };
+
+  it("is deterministic and matches an independent canonicalization", () => {
+    const hash = computeAuditRowHash(fields);
+    expect(computeAuditRowHash(fields)).toBe(hash);
+    expect(hash).toBe(independentHash(fields));
+    expect(hash).toMatch(/^[0-9a-f]{64}$/u);
+  });
+
+  it("changes when any covered field changes", () => {
+    const base = computeAuditRowHash(fields);
+    const mutations: Array<Partial<AuditRowFields>> = [
+      { seqId: "2" },
+      { occurredAtUs: "1766000000000001" },
+      { tenantId: "tenant-b" },
+      { actorUserId: "user-2" },
+      { clientId: "client-b" },
+      { toolName: "get_server_status" },
+      { sanitizedArgs: { limit: 20 } },
+      { policyDecision: "denied_separation_of_duties" },
+      { redactedCount: 1 },
+      { proposalId: "22222222-2222-4111-8111-222222222222" },
+      { approverId: "approver-1" },
+      { latencyMs: 5 },
+      { prevHash: "a".repeat(64) },
+    ];
+    for (const mutation of mutations) {
+      expect(computeAuditRowHash({ ...fields, ...mutation })).not.toBe(base);
+    }
+  });
+
+  it("rejects arguments with no canonical form (fail closed)", () => {
+    const broken = { ...fields, sanitizedArgs: { note: undefined } };
+    expect(() => computeAuditRowHash(broken)).toThrow(CanonicalizationError);
+  });
+});
+
+describe("redactStructuredCounted", () => {
+  it("counts every replaced span and preserves the structure", () => {
+    const value = {
+      connectionString: fakeSecrets.connectionString(),
+      contact: "ops@example.com",
+      benign: "plain text",
+      count: 7,
+      nested: [fakeSecrets.bearer(), { key: "still plain" }],
+    };
+
+    const result = redactStructuredCounted(value);
+
+    // Connection string + email + bearer token = three replacements.
+    expect(result.redactedCount).toBe(3);
+    expect(result.value).toEqual({
+      connectionString: REDACTED,
+      contact: REDACTED,
+      benign: "plain text",
+      count: 7,
+      nested: [REDACTED, { key: "still plain" }],
+    });
+  });
+
+  it("counts zero when there is nothing to redact", () => {
+    const result = redactStructuredCounted({ id: "abc-123", n: 1, ok: true });
+    expect(result.redactedCount).toBe(0);
+    expect(result.value).toEqual({ id: "abc-123", n: 1, ok: true });
+  });
+
+  it("agrees with redactStructured on the value", () => {
+    const value = { token: fakeSecrets.githubToken(), kept: "fine" };
+    expect(redactStructuredCounted(value).value).toEqual(
+      redactStructured(value),
+    );
+  });
+});
+
+type AuditEventRow = {
+  seq_id: string;
+  event_id: string;
+  occurred_at_us: string;
+  tenant_id: string;
+  actor_user_id: string;
+  client_id: string;
+  tool_name: string;
+  sanitized_args: unknown;
+  policy_decision: string;
+  redacted_count: number;
+  proposal_id: string | null;
+  approver_id: string | null;
+  latency_ms: number | null;
+  prev_hash: string;
+  row_hash: string;
+};
+
+function fieldsFromRow(row: AuditEventRow): AuditRowFields {
+  return {
+    seqId: row.seq_id,
+    eventId: row.event_id,
+    occurredAtUs: row.occurred_at_us,
+    tenantId: row.tenant_id,
+    actorUserId: row.actor_user_id,
+    clientId: row.client_id,
+    toolName: row.tool_name,
+    sanitizedArgs: row.sanitized_args,
+    policyDecision: row.policy_decision,
+    redactedCount: row.redacted_count,
+    proposalId: row.proposal_id,
+    approverId: row.approver_id,
+    latencyMs: row.latency_ms,
+    prevHash: row.prev_hash,
+  };
+}
+
+const baseEvent: AppendAuditEventInput = {
+  tenantId: "tenant-placeholder",
+  actorUserId: "user-1",
+  clientId: "client-a",
+  toolName: "list_projects",
+  sanitizedArgs: { limit: 10 },
+  policyDecision: "allowed",
+  redactedCount: 0,
+};
+
+describeWithDocker("audit ledger", () => {
+  let postgres: PostgresFixture;
+
+  beforeAll(async () => {
+    postgres = await startPostgres();
+  }, 180_000);
+
+  afterAll(async () => {
+    await postgres?.close();
+  }, 30_000);
+
+  /** Highest `seq_id` present, or null when the ledger is empty. */
+  async function chainTip(pool: Pool): Promise<AuditEventRow | null> {
+    const result = await pool.query<AuditEventRow>(
+      "SELECT * FROM audit.audit_events ORDER BY seq_id DESC LIMIT 1",
+    );
+    return result.rows[0] ?? null;
+  }
+
+  /** Rows appended after `afterSeq` (exclusive), in chain order. */
+  async function rowsAfter(
+    pool: Pool,
+    afterSeq: number,
+  ): Promise<AuditEventRow[]> {
+    const result = await pool.query<AuditEventRow>(
+      "SELECT * FROM audit.audit_events WHERE seq_id > $1 ORDER BY seq_id ASC",
+      [afterSeq],
+    );
+    return result.rows;
+  }
+
+  function appPool(): Pool {
+    return createPool(postgres.appUrl);
+  }
+
+  async function appendViaAppRole(
+    input: AppendAuditEventInput = baseEvent,
+  ): Promise<void> {
+    const pool = appPool();
+    try {
+      await withTenantTransaction(pool, postgres.tenantA, (client) =>
+        appendAuditEvent(client, {
+          ...input,
+          tenantId: postgres.tenantA,
+        }),
+      );
+    } finally {
+      await pool.end();
+    }
+  }
+
+  it("links successive appends into one chain from genesis", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const tipBefore = await chainTip(admin);
+      const afterSeq = tipBefore ? Number(tipBefore.seq_id) : 0;
+
+      await appendViaAppRole();
+      await appendViaAppRole({ ...baseEvent, toolName: "get_server_status" });
+      await appendViaAppRole({
+        ...baseEvent,
+        toolName: "update_project_status",
+        policyDecision: "proposal_created",
+        latencyMs: 12,
+      });
+
+      const rows = await rowsAfter(admin, afterSeq);
+      expect(rows).toHaveLength(3);
+
+      let expectedPrev = tipBefore?.row_hash ?? AUDIT_GENESIS_HASH;
+      for (const row of rows) {
+        expect(row.prev_hash).toBe(expectedPrev);
+        const fields = fieldsFromRow(row);
+        expect(computeAuditRowHash(fields)).toBe(row.row_hash);
+        expect(independentHash(fields)).toBe(row.row_hash);
+        expectedPrev = row.row_hash;
+      }
+
+      if (!tipBefore) {
+        expect(rows[0]?.prev_hash).toBe("0".repeat(64));
+      }
+    } finally {
+      await admin.end();
+    }
+  });
+
+  it("serializes concurrent appends without forking the chain", async () => {
+    const pool = appPool();
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const tipBefore = await chainTip(admin);
+      const afterSeq = tipBefore ? Number(tipBefore.seq_id) : 0;
+
+      const results = await Promise.allSettled(
+        Array.from({ length: 5 }, () =>
+          withTenantTransaction(pool, postgres.tenantA, (client) =>
+            appendAuditEvent(client, {
+              ...baseEvent,
+              tenantId: postgres.tenantA,
+              policyDecision: `allowed-concurrent-${Math.random()}`,
+            }),
+          ),
+        ),
+      );
+      for (const result of results) {
+        expect(result.status).toBe("fulfilled");
+      }
+
+      const rows = await rowsAfter(admin, afterSeq);
+      expect(rows).toHaveLength(5);
+      // Every row claims a distinct predecessor: no two rows share a
+      // prev_hash (the UNIQUE constraint), and the links form one path.
+      const prevHashes = new Set(rows.map((row) => row.prev_hash));
+      expect(prevHashes.size).toBe(5);
+
+      let expectedPrev = tipBefore?.row_hash ?? AUDIT_GENESIS_HASH;
+      for (const row of rows) {
+        expect(row.prev_hash).toBe(expectedPrev);
+        expectedPrev = row.row_hash;
+      }
+    } finally {
+      await admin.end();
+      await pool.end();
+    }
+  });
+
+  it("stores redacted arguments and the redaction count", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const tipBefore = await chainTip(admin);
+      const afterSeq = tipBefore ? Number(tipBefore.seq_id) : 0;
+
+      const sanitized = redactStructuredCounted({
+        connectionString: fakeSecrets.connectionString(),
+        contact: "ops@example.com",
+      });
+      expect(sanitized.redactedCount).toBe(2);
+
+      await appendViaAppRole({
+        ...baseEvent,
+        sanitizedArgs: sanitized.value,
+        redactedCount: sanitized.redactedCount,
+      });
+
+      const rows = await rowsAfter(admin, afterSeq);
+      expect(rows).toHaveLength(1);
+      const stored = rows[0];
+      expect(stored?.redacted_count).toBe(2);
+      const args = stored?.sanitized_args as Record<string, unknown>;
+      expect(args?.connectionString).toBe(REDACTED);
+      expect(args?.contact).toBe(REDACTED);
+      expect(JSON.stringify(args)).not.toContain("db.example.com");
+      expect(JSON.stringify(args)).not.toContain("s3cret");
+    } finally {
+      await admin.end();
+    }
+  });
+
+  it("fails closed on non-canonical arguments and adds no row", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const tipBefore = await chainTip(admin);
+      const afterSeq = tipBefore ? Number(tipBefore.seq_id) : 0;
+
+      const pool = appPool();
+      try {
+        await expect(
+          withTenantTransaction(pool, postgres.tenantA, (client) =>
+            appendAuditEvent(client, {
+              ...baseEvent,
+              tenantId: postgres.tenantA,
+              sanitizedArgs: { note: undefined },
+            }),
+          ),
+        ).rejects.toThrow(CanonicalizationError);
+      } finally {
+        await pool.end();
+      }
+
+      const rows = await rowsAfter(admin, afterSeq);
+      expect(rows).toHaveLength(0);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  it("gives the application role INSERT and SELECT only", async () => {
+    const pool = appPool();
+    try {
+      await expect(
+        pool.query("UPDATE audit.audit_events SET policy_decision = 'x'"),
+      ).rejects.toThrow(/permission denied/iu);
+      await expect(
+        pool.query("DELETE FROM audit.audit_events"),
+      ).rejects.toThrow(/permission denied/iu);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  // Runs last: inserts a row that intentionally breaks the chain, so every
+  // earlier chain assertion must already have completed.
+  it("rejects UPDATE, DELETE, and TRUNCATE even for the table owner", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const inserted = await admin.query<{ seq_id: string }>(
+        `INSERT INTO audit.audit_events
+           (event_id, occurred_at_us, tenant_id, actor_user_id, client_id,
+            tool_name, sanitized_args, policy_decision, prev_hash, row_hash)
+         VALUES (gen_random_uuid(), 1, $1, 'owner-test', 'client-a',
+                 'owner_test', '{}'::jsonb, 'owner_test', $2, $3)
+         RETURNING seq_id`,
+        [postgres.tenantA, "a".repeat(64), "b".repeat(64)],
+      );
+      const seqId = inserted.rows[0]?.seq_id;
+
+      await expect(
+        admin.query(
+          "UPDATE audit.audit_events SET policy_decision = 'x' WHERE seq_id = $1",
+          [seqId],
+        ),
+      ).rejects.toThrow(/append-only/iu);
+      await expect(
+        admin.query("DELETE FROM audit.audit_events WHERE seq_id = $1", [
+          seqId,
+        ]),
+      ).rejects.toThrow(/append-only/iu);
+      await expect(admin.query("TRUNCATE audit.audit_events")).rejects.toThrow(
+        /append-only/iu,
+      );
+    } finally {
+      await admin.end();
+    }
+  });
+});

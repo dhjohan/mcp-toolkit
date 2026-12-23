@@ -86,12 +86,40 @@ const PII_RULES: readonly Rule[] = [
   },
 ];
 
-function applyRules(input: string, rules: readonly Rule[]): string {
+function applyRulesCounted(
+  input: string,
+  rules: readonly Rule[],
+): { output: string; count: number } {
   let output = input;
+  let count = 0;
   for (const rule of rules) {
-    output = output.replace(rule.pattern, REDACTED);
+    output = output.replace(rule.pattern, () => {
+      count += 1;
+      return REDACTED;
+    });
   }
-  return output;
+  return { output, count };
+}
+
+/**
+ * Redacts secrets and PII from a single string, counting the spans replaced.
+ * Fail-closed: any unexpected error yields the placeholder (counted as one
+ * replacement) rather than the original content.
+ */
+function redactTextCounted(input: string): {
+  output: string;
+  redactedCount: number;
+} {
+  try {
+    const secrets = applyRulesCounted(input, SECRET_RULES);
+    const pii = applyRulesCounted(secrets.output, PII_RULES);
+    return {
+      output: pii.output,
+      redactedCount: secrets.count + pii.count,
+    };
+  } catch {
+    return { output: REDACTED, redactedCount: 1 };
+  }
 }
 
 /**
@@ -99,12 +127,20 @@ function applyRules(input: string, rules: readonly Rule[]): string {
  * error yields the placeholder rather than the original content.
  */
 export function redactText(input: string): string {
-  try {
-    return applyRules(applyRules(input, SECRET_RULES), PII_RULES);
-  } catch {
-    return REDACTED;
-  }
+  return redactTextCounted(input).output;
 }
+
+/** Result of {@link redactStructuredCounted}: the value plus its redaction count. */
+export type StructuredRedaction<T> = {
+  /** The redacted value; same type and shape as the input. */
+  value: T;
+  /**
+   * Number of spans replaced with {@link REDACTED} across all rules and all
+   * string leaves — the number of replacements performed, not the number of
+   * distinct sensitive values. A fail-closed string counts as one.
+   */
+  redactedCount: number;
+};
 
 /**
  * Recursively redacts every string leaf of a structured value (objects,
@@ -113,22 +149,43 @@ export function redactText(input: string): string {
  * input. Keys are left intact (they are field names, not data).
  */
 export function redactStructured<T>(value: T): T {
-  return redactValue(value) as T;
+  return redactStructuredCounted(value).value;
 }
 
-function redactValue(value: unknown): unknown {
+/**
+ * Same as {@link redactStructured}, but also reports how many spans were
+ * replaced. The audit ledger stores the count next to the sanitized value so
+ * a reviewer can see that redaction happened without seeing what was removed.
+ */
+export function redactStructuredCounted<T>(value: T): StructuredRedaction<T> {
+  let redactedCount = 0;
+  const addCount = (count: number): void => {
+    redactedCount += count;
+  };
+  return {
+    value: redactValueCounted(value, addCount) as T,
+    redactedCount,
+  };
+}
+
+function redactValueCounted(
+  value: unknown,
+  addCount: (count: number) => void,
+): unknown {
   if (typeof value === "string") {
-    return redactText(value);
+    const result = redactTextCounted(value);
+    addCount(result.redactedCount);
+    return result.output;
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactValue(item));
+    return value.map((item) => redactValueCounted(item, addCount));
   }
   if (value !== null && typeof value === "object") {
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(
       value as Record<string, unknown>,
     )) {
-      result[key] = redactValue(item);
+      result[key] = redactValueCounted(item, addCount);
     }
     return result;
   }
