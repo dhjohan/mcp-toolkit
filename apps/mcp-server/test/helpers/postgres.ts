@@ -81,6 +81,17 @@ export async function startPostgres(): Promise<PostgresFixture> {
     await adminPool.query(`GRANT UPDATE ON projects TO ${APP_ROLE}`);
     await adminPool.query(`GRANT INSERT, UPDATE ON proposals TO ${APP_ROLE}`);
     await adminPool.query(`GRANT INSERT ON execution_receipts TO ${APP_ROLE}`);
+    // Step 7 audit ledger: the application role appends and reads chain rows
+    // but can never update or delete them (no grants, plus the schema's
+    // append-only triggers). Migrations grant to no role because this role may
+    // not exist yet, so the grants live here and in the deployment setup.
+    await adminPool.query(`GRANT USAGE ON SCHEMA audit TO ${APP_ROLE}`);
+    await adminPool.query(
+      `GRANT USAGE ON SEQUENCE audit.audit_seq_id TO ${APP_ROLE}`,
+    );
+    await adminPool.query(
+      `GRANT INSERT, SELECT ON audit.audit_events TO ${APP_ROLE}`,
+    );
 
     await seedDemoData(adminPool);
   } finally {
