@@ -190,7 +190,7 @@ The protected-resource metadata advertises every scope this server understands:
 | `mcp:read` (configurable via `OAUTH_REQUIRED_SCOPE`) | Read-only tools (`get_server_status`, `list_projects`)       |
 | `mcp:write`                                          | The write path (`update_project_status`: preview + proposal) |
 | `mcp:approve`                                        | The approval endpoint (`/approve/:proposalId`)               |
-| `mcp:audit`                                          | Reading the audit trail and console (Step 7)                 |
+| `mcp:audit`                                          | The audit read API (`/api/audit/*`) and console (Step 7)     |
 
 Tools are filtered out of `tools/list` when the token lacks their scope, and an
 invocation of a tool whose scope is missing is refused with
@@ -256,6 +256,20 @@ Every row stores the verified principal's tenant, user, and client id, the **red
 
 Chain semantics: verification walks existing rows in `seq_id` order; gaps in `seq_id` are allowed (a rolled-back append burns a sequence value) — the chain is over the rows that exist. Tamper-evident, not tamper-proof: a superuser can rewrite history; off-system witnesses of the chain head limit tail truncation. Without `DATABASE_URL` there is no ledger and the stderr sink is the only audit trail; `get_server_status` and the approval endpoint behave as before.
 
+## Audit read API (Step 7)
+
+Mounted at `/api/audit` only when `DATABASE_URL` is set (otherwise every path answers the framework `404`), behind the same bearer wall as `/mcp`. Every route requires `mcp:audit`: a missing token is `401`, and a valid token without the scope gets the RFC 6750 §3.1 `403 insufficient_scope` challenge (OAuth error JSON body plus `WWW-Authenticate` advertising `scope="mcp:audit"`).
+
+| Route         | Behavior                                                                                                                                                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /verify` | Walks the whole chain in `seq_id` order, recomputes every `row_hash`, and checks every `prev_hash` link (genesis for the first row). Returns `{ valid, totalVerified, brokenAtSeqId }`. Scans the full table (documented cost); mutates nothing. |
+| `GET /head`   | Returns the current chain tip `{ seqId, rowHash }` (both `null` when the ledger is empty) so an off-system witness can detect tail truncation — the one break the table alone cannot reveal.                                                     |
+| `GET /events` | Lists the caller's own events. Parameters: `tool` (exact name), `from`/`to` (inclusive `seq_id` bounds), `limit` (1–200, default 50). Returns `{ events, hasMore }` in `seq_id` order. Anything else — including `tenant` — is a `400`.          |
+
+Tenant scoping is mandatory: event queries are pinned to the verified principal's tenant server-side, the `tenant` parameter is rejected (strict query schema), and cross-tenant audit reads are not offered. `/verify` and `/head` are chain-wide by design (the chain is global) and disclose no row content — only the integrity verdict and the tip hash.
+
+`brokenAtSeqId` is the first row that failed either check (recomputed hash mismatch, or a predecessor link that does not match genesis / the previous row's hash); it is `null` for an intact chain. `totalVerified` counts every row examined.
+
 ## Not supported (by design)
 
 - Ed25519 approval tokens for non-MRTR clients (Step 6, in progress)
@@ -281,5 +295,6 @@ The contract above is enforced by tests under `apps/mcp-server/test/`:
 | `scopes.test.ts`              | Scope metadata, discovery filtering, `403 insufficient_scope` invocation gate                                                                               |
 | `approval.test.ts`            | requestState binding/tamper rejection, approval endpoint (scope, SoD, tenant, conflict, origin), MRTR round trip, ledger rows across the proposal lifecycle |
 | `audit-ledger.test.ts`        | Hash-chain writer: genesis/linking, concurrent-append serialization, append-only enforcement, fail-closed canonicalization, read-tool ledger rows           |
+| `audit-api.test.ts`           | Audit read API: scope gate, chain verification and tamper detection (content/hash/link/deletion), head, tenant-scoped event queries                         |
 
 All `/mcp` tests build authenticated requests through `test/helpers/auth-fixture.ts` and `test/helpers/oidc.ts`; an unauthenticated request must never reach MCP dispatch. Shared request/response plumbing lives in `test/helpers/mcp-http.ts`.
