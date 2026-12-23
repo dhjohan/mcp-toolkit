@@ -19,6 +19,9 @@ import {
   redactStructuredCounted,
 } from "../src/redact/redact.js";
 import { fakeSecrets } from "./helpers/fake-secrets.js";
+import { testAuthConfig } from "./helpers/auth-fixture.js";
+import { postModernMcp, startTestServer } from "./helpers/mcp-http.js";
+import { startTestIssuer, type TestIssuer } from "./helpers/oidc.js";
 import { startPostgres, type PostgresFixture } from "./helpers/postgres.js";
 
 /**
@@ -381,7 +384,8 @@ describeWithDocker("audit ledger", () => {
   });
 
   // Runs last: inserts a row that intentionally breaks the chain, so every
-  // earlier chain assertion must already have completed.
+  // earlier chain assertion must already have completed. The row also stays
+  // (the ledger is append-only), so nothing may assume an empty table.
   it("rejects UPDATE, DELETE, and TRUNCATE even for the table owner", async () => {
     const admin = createPool(postgres.adminUrl);
     try {
@@ -412,6 +416,98 @@ describeWithDocker("audit ledger", () => {
       );
     } finally {
       await admin.end();
+    }
+  });
+});
+
+describeWithDocker("audit ledger via tool calls", () => {
+  let postgres: PostgresFixture;
+  let issuer: TestIssuer;
+
+  beforeAll(async () => {
+    postgres = await startPostgres();
+    issuer = await startTestIssuer();
+  }, 180_000);
+
+  afterAll(async () => {
+    await postgres?.close();
+    await issuer?.close();
+  }, 30_000);
+
+  /** Rows recorded for one tool under one tenant. */
+  async function ledgerRows(toolName: string): Promise<number> {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const result = await admin.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM audit.audit_events
+          WHERE tool_name = $1 AND tenant_id = $2`,
+        [toolName, postgres.tenantA],
+      );
+      return result.rows[0]?.count ?? 0;
+    } finally {
+      await admin.end();
+    }
+  }
+
+  it("records exactly one row per read-only tool call", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const token = await issuer.sign({
+      tenant_id: postgres.tenantA,
+      sub: "ledger-user",
+      scope: "mcp:read",
+    });
+    try {
+      const statusBefore = await ledgerRows("get_server_status");
+      const status = await postModernMcp(
+        server.baseUrl,
+        "tools/call",
+        { name: "get_server_status", arguments: {} },
+        { token },
+      );
+      expect(status.body.result?.isError).toBeFalsy();
+      expect(await ledgerRows("get_server_status")).toBe(statusBefore + 1);
+
+      const listBefore = await ledgerRows("list_projects");
+      const list = await postModernMcp(
+        server.baseUrl,
+        "tools/call",
+        { name: "list_projects", arguments: { limit: 5 } },
+        { token },
+      );
+      expect(list.body.result?.isError).toBeFalsy();
+      expect(await ledgerRows("list_projects")).toBe(listBefore + 1);
+
+      // The row carries the verified principal's identity, an `allowed`
+      // decision, and the sanitized (unremarkable) arguments.
+      const admin = createPool(postgres.adminUrl);
+      try {
+        const row = await admin.query<{
+          actor_user_id: string;
+          client_id: string;
+          policy_decision: string;
+          redacted_count: number;
+          sanitized_args: unknown;
+        }>(
+          `SELECT actor_user_id, client_id, policy_decision, redacted_count,
+                  sanitized_args
+             FROM audit.audit_events
+            WHERE tool_name = 'list_projects' AND tenant_id = $1
+            ORDER BY seq_id DESC LIMIT 1`,
+          [postgres.tenantA],
+        );
+        expect(row.rows[0]?.actor_user_id).toBe("ledger-user");
+        expect(row.rows[0]?.client_id).toBe("test-client");
+        expect(row.rows[0]?.policy_decision).toBe("allowed");
+        expect(row.rows[0]?.redacted_count).toBe(0);
+        expect(row.rows[0]?.sanitized_args).toEqual({ limit: 5 });
+      } finally {
+        await admin.end();
+      }
+    } finally {
+      await server.close();
     }
   });
 });

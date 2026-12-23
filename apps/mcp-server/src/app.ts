@@ -134,7 +134,10 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
   // Rate limiting (Step 5b): consumes one token per authenticated POST. Runs
   // after the bearer wall so the bucket key is built from verified claims
   // only; an undefined limiter (VALKEY_URL unset) disables the gate.
-  app.use("/mcp", createRateLimitGate({ limiter: rateLimiter, auditSink }));
+  app.use(
+    "/mcp",
+    createRateLimitGate({ limiter: rateLimiter, auditSink, pool }),
+  );
 
   // Invocation-time authorization: a valid token may still lack the scope a
   // specific tool needs. Answers 403 insufficient_scope before dispatch; the

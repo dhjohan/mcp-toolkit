@@ -15,6 +15,7 @@ import {
   type AuditOutcome,
   type AuditSink,
 } from "./audit/audit.js";
+import { appendAuditEvent } from "./audit/ledger.js";
 import {
   hasScope,
   tenantFromPrincipal,
@@ -34,7 +35,7 @@ import {
   type ProjectPreviewRow,
 } from "./db/projects.js";
 import { newCorrelationId } from "./observability/correlation.js";
-import { redactStructured } from "./redact/redact.js";
+import { redactStructured, redactStructuredCounted } from "./redact/redact.js";
 import {
   frameUntrustedData,
   sanitizeStructured,
@@ -193,6 +194,7 @@ export function buildServer(
       },
       async () => {
         const audit = auditContext(authInfo, "get_server_status");
+        const startedAt = Date.now();
         let outcome: AuditOutcome = "error";
         try {
           const structuredContent = redactStructured({
@@ -200,6 +202,23 @@ export function buildServer(
             service: SERVER_NAME,
             protocol: MCP_PROTOCOL_VERSION,
           });
+          // Durable audit row (Step 7). With a database configured the call
+          // fails closed if the ledger write fails; without one there is no
+          // ledger and the stderr sink remains the only audit trail.
+          if (deps.pool) {
+            await withTenantTransaction(deps.pool, audit.tenantId, (client) =>
+              appendAuditEvent(client, {
+                tenantId: audit.tenantId,
+                actorUserId: userIdFromPrincipal(authInfo),
+                clientId: authInfo?.clientId ?? "unknown",
+                toolName: "get_server_status",
+                sanitizedArgs: {},
+                policyDecision: "allowed",
+                redactedCount: 0,
+                latencyMs: Date.now() - startedAt,
+              }),
+            );
+          }
           outcome = "ok";
           return {
             content: [
@@ -239,12 +258,30 @@ export function buildServer(
         },
         async (args) => {
           const audit = auditContext(authInfo, "list_projects");
+          const startedAt = Date.now();
           let outcome: AuditOutcome = "error";
           try {
             const raw: ListProjectsOutput = await withTenantTransaction(
               pool,
               audit.tenantId,
-              (client) => listProjects(client, audit.tenantId, args),
+              async (client) => {
+                const result = await listProjects(client, audit.tenantId, args);
+                // The durable audit row shares the read's transaction: if the
+                // ledger write fails, the read rolls back and the request
+                // fails closed — no unaudited read is served.
+                const sanitized = redactStructuredCounted(args);
+                await appendAuditEvent(client, {
+                  tenantId: audit.tenantId,
+                  actorUserId: userIdFromPrincipal(authInfo),
+                  clientId: authInfo?.clientId ?? "unknown",
+                  toolName: "list_projects",
+                  sanitizedArgs: sanitized.value,
+                  policyDecision: "allowed",
+                  redactedCount: sanitized.redactedCount,
+                  latencyMs: Date.now() - startedAt,
+                });
+                return result;
+              },
             );
             // Free text from the database is untrusted model input: frame it,
             // strip invisible format controls from every string, and only then
@@ -296,6 +333,7 @@ export function buildServer(
         async (args, ctx) => {
           const audit = auditContext(authInfo, "update_project_status");
           const toolName = "update_project_status";
+          const startedAt = Date.now();
           let outcome: AuditOutcome = "error";
           try {
             const argsHash = canonicalArgsHash({
@@ -318,6 +356,7 @@ export function buildServer(
                 tenantId: audit.tenantId,
                 proposalId: echoed.proposalId,
                 executedBy: userIdFromPrincipal(authInfo),
+                clientId: authInfo?.clientId ?? "unknown",
                 canonicalArgsHash: argsHash,
                 args,
               });
@@ -412,11 +451,13 @@ export function buildServer(
 
             // Persist the proposal only after the preview is discarded. The
             // hash binds tenant, tool, and arguments; the nonce is one-time.
+            // The durable audit row shares the proposal's transaction: a
+            // proposal can never exist without its chain entry.
             const proposal = await withTenantTransaction(
               pool,
               audit.tenantId,
-              (client) =>
-                createProposal(client, {
+              async (client) => {
+                const created = await createProposal(client, {
                   tenantId: audit.tenantId,
                   requesterUserId: userIdFromPrincipal(authInfo),
                   requesterClientId: authInfo?.clientId ?? "unknown",
@@ -427,7 +468,21 @@ export function buildServer(
                   afterPreview: preview.after,
                   affectedRows: preview.affectedRows,
                   nonce: randomBytes(16).toString("hex"),
-                }),
+                });
+                const sanitized = redactStructuredCounted(args);
+                await appendAuditEvent(client, {
+                  tenantId: audit.tenantId,
+                  actorUserId: userIdFromPrincipal(authInfo),
+                  clientId: authInfo?.clientId ?? "unknown",
+                  toolName,
+                  sanitizedArgs: sanitized.value,
+                  policyDecision: "proposal_created",
+                  redactedCount: sanitized.redactedCount,
+                  proposalId: created.id,
+                  latencyMs: Date.now() - startedAt,
+                });
+                return created;
+              },
             );
 
             const approvalUrl = `${deps.approvalBaseUrl ?? ""}${proposal.id}`;
