@@ -53,7 +53,6 @@ Node engine floor above this repository's `>=22.0.0` contract.
 .
 ├── AGENTS.md               # Agent/contributor rules — binding
 ├── ARCHITECTURE.md         # This file
-├── HANDOFF.md              # Session-handoff notes for future agents
 ├── README.md               # User-facing overview
 ├── CONTRIBUTING.md         # Contribution requirements
 ├── SECURITY.md             # Vulnerability reporting

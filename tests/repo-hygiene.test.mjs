@@ -34,7 +34,6 @@ test("required public-repository governance files exist", () => {
     ".pre-commit-config.yaml",
     "AGENTS.md",
     "ARCHITECTURE.md",
-    "HANDOFF.md",
     "LICENSE",
     "SECURITY.md",
     "docs/PLAN.md",
