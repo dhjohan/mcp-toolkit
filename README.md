@@ -10,7 +10,7 @@ A security-first toolkit for building and evaluating Model Context Protocol (MCP
 - PII and secret redaction before tool output reaches an LLM
 - Append-only, tamper-evident audit logging
 
-See [docs/PLAN.md](docs/PLAN.md) for the implementation plan and sequencing, and [docs/PLAN_REVIEW.md](docs/PLAN_REVIEW.md) for the review it derives from. Architecture and contributor handoff notes live in [ARCHITECTURE.md](ARCHITECTURE.md) and [HANDOFF.md](HANDOFF.md).
+See [docs/PLAN.md](docs/PLAN.md) for the implementation plan and sequencing, and [docs/PLAN_REVIEW.md](docs/PLAN_REVIEW.md) for the review it derives from. Architecture and design invariants live in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Current capabilities
 

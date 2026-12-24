@@ -51,7 +51,7 @@ discovery and invocation time.
 Commits: `08b397f` (fail-closed config), `2628ba1` (verifier + tenant claims),
 `53688d2` (bearer enforcement + scope filtering), `8b63e22` (verification
 fixes). Merged via PR #4 on 2026-12-21 with CI green (verify, secret scan,
-Trivy, dependency review, CodeQL). See [HANDOFF.md](../HANDOFF.md) for details.
+Trivy, dependency review, CodeQL).
 
 ### Step 4 — Read-only business tools ✅ (merged via PR #6, `4862eda`)
 

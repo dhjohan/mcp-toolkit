@@ -24,6 +24,9 @@ desktop.ini
 *.local.yaml
 *.local.yml
 
+# --- Maintainer-local notes (intentionally never published) ---
+/HANDOFF.md
+
 # --- Environment & secrets ---
 .env
 .env.*
