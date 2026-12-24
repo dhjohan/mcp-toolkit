@@ -13,6 +13,7 @@ import { createApprovalRouter } from "./approval/routes.js";
 import { createApprovalStateCodec } from "./approval/state.js";
 import { createAuditSink, type AuditSink } from "./audit/audit.js";
 import { createAuditRouter } from "./audit/routes.js";
+import { createConsoleRouter } from "./console/console.js";
 import { createScopeGate } from "./auth/scope-gate.js";
 import { supportedScopes, toolScopes } from "./auth/scopes.js";
 import { createTokenVerifier } from "./auth/verifier.js";
@@ -188,6 +189,10 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
       "/api/audit",
       createAuditRouter({ pool, resourceMetadataUrl: metadataUrl }),
     );
+    // Audit console (Step 7): public static page with no secrets; every API
+    // call it makes is authenticated by the visitor's own bearer token.
+    // Mounted only with a database because the ledger API needs one.
+    app.use("/console", createConsoleRouter());
   }
 
   // Malformed request bodies (e.g. invalid JSON rejected by the body parser)

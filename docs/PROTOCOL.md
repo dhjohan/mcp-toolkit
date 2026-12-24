@@ -270,6 +270,10 @@ Tenant scoping is mandatory: event queries are pinned to the verified principal'
 
 `brokenAtSeqId` is the first row that failed either check (recomputed hash mismatch, or a predecessor link that does not match genesis / the previous row's hash); it is `null` for an intact chain. `totalVerified` counts every row examined.
 
+### Console
+
+`GET /console` (also only when `DATABASE_URL` is set) serves a minimal read-only debugging page plus two same-origin static assets (`/console/app.js`, `/console/console.css`). The page is public and carries no secrets; the visitor's bearer token (which must hold `mcp:audit`) is kept in the tab's `sessionStorage` and sent only as an `Authorization: Bearer` header to the endpoints above. Responses carry `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`; there are no inline scripts, styles, or event handlers, no cookies, no third-party code, and no build step. Every call the page makes is a GET. The console renders the event table, the verification verdict, and the chain head, and links proposal ids to `/approve/:proposalId` — it contains no approval logic.
+
 ## Not supported (by design)
 
 - Ed25519 approval tokens for non-MRTR clients (Step 6, in progress)

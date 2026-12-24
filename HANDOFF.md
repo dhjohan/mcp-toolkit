@@ -1,17 +1,18 @@
 # MCP Guard — Handoff for Future Agents
 
-**Updated:** 2026-12-22 · **Branch:** `main` @ `7a5cec4` (Steps 1–5 and most of Step 6 merged; this refresh rides the `feat/step-6-exit-criteria` PR)
+**Updated:** 2026-12-23 · **Branch:** `feat/step-7-console` (Steps 1–5 and 7 merged, Step 6 merged except the deferred Ed25519 fallback; this refresh is the Step 7 close-out, PR #22)
 **Read first:** [AGENTS.md](AGENTS.md) (binding rules), [docs/PLAN.md](docs/PLAN.md) (canonical plan), [ARCHITECTURE.md](ARCHITECTURE.md) (structure & invariants), [docs/PROTOCOL.md](docs/PROTOCOL.md) (wire contract)
 
 ## Where things stand
 
 MCP Guard is a security-first MCP server built in steps. Steps 1–5 are fully
-merged to `main`. Step 6 (HITL write path) is nearly complete: JCS hashing
-(#12), proposal/receipt persistence (#13), the dry-run proposal tool (#14),
-the scope model with the 403 gate (#15), the approval endpoint with the MRTR
-round (#16), and verified execution with TOCTOU re-check and receipts (#17).
-Only the Ed25519 copy/paste fallback token remains. Steps 7–8 (durable audit,
-hardening) have not started.
+merged to `main`. Step 6 (HITL write path) is merged through verified
+execution (#12–#18); only the Ed25519 copy/paste approval fallback remains,
+deferred by owner decision (Step 6 stays 🔶 until it lands). Step 7 (durable
+audit + console) is complete: ledger schema and writer (#19), wiring into
+every write/read path (#20), the verification/head/query API (#21), and the
+minimal console + close-out (#22, this PR). Step 8 (hardening and packaging)
+has not started.
 
 ### Branch / merge state
 
@@ -33,37 +34,44 @@ hardening) have not started.
 | `feat/step-6-scope-model`           | Step 6 slice 4 — scope model + `403 insufficient_scope` gate                                                    | Merged via PR #15 (`acfe836`) |
 | `feat/step-6-approval-flow`         | Step 6 slice 5 — `/approve` endpoint + MRTR `requestState` round                                                | Merged via PR #16 (`77cba7d`) |
 | `feat/step-6-execution`             | Step 6 slice 6 — Phase C verified execution, TOCTOU, receipts, concurrent replay                                | Merged via PR #17 (`7a5cec4`) |
-| `feat/step-6-exit-criteria`         | Step 6 close-out — argument-swap test, state docs                                                               | **This branch; open PR**      |
+| `feat/step-6-exit-criteria`         | Step 6 close-out — argument-swap test, state docs                                                               | Merged via PR #18 (`9ff0c1e`) |
+| `feat/step-7-audit-ledger`          | Step 7 slice 1 — `audit.audit_events` schema, hash-chain writer, counted redaction                              | Merged via PR #19 (`9774d17`) |
+| `feat/step-7-ledger-wiring`         | Step 7 slice 2 — ledger rows for every lifecycle decision and tool call, fail closed                            | Merged via PR #20 (`5b4fe4c`) |
+| `feat/step-7-audit-api`             | Step 7 slice 3 — `/api/audit` verify/head/events, tamper-detection tests                                        | Merged via PR #21 (`f6b2bb2`) |
+| `feat/step-7-console`               | Step 7 close-out — static console, state docs, Step 7 → ✅                                                      | **This branch; open PR**      |
 
 ### What works today (on `main`)
 
-Everything through Step 4, plus:
+Everything through Step 7 except the deferred Ed25519 fallback:
 
-- **Redaction** (`src/redact/`): every tool result is run through
-  `redactStructured` before it reaches a model — secret patterns (JWT, bearer/
-  basic auth, credential-bearing connection strings, private keys,
-  GitHub/Stripe/AWS/Google/Slack tokens) and PII (email, IPv4) become
-  `[REDACTED]`. Fail-closed; ReDoS-safe; conservative so UUIDs/timestamps/
-  pagination cursors are never corrupted.
-- **Audit sink** (`src/audit/`): identifier-only `AuditEvent` per tool call
-  (correlation id, tenant, actor, tool, ok/error) — never arguments/results/
-  tokens — through an injectable sink; default writes JSON lines to stderr and
-  rejects on write error (fail closed).
-- **Correlation IDs** (`src/observability/`): 128-bit CSPRNG identifiers
-  (UUIDv4 rejected — 122 bits).
-- **Untrusted-output hardening** (`src/security/`): invisible format controls
-  (zero-width, bidi overrides/isolates, BOM) are stripped from every output
-  string before redaction, and free-text DB fields are framed as
-  `<untrusted_data>…</untrusted_data>` with `&`, `<`, `>` escaped inside.
-- No new runtime dependencies in Step 5 (in-repo modules on `node:crypto` /
-  `node:stream`).
+- **OAuth 2.1 resource server** (Steps 1–3): stateless Streamable HTTP, bearer
+  wall with Keycloak-verified tokens, tenant claim from verified tokens only,
+  RFC 9728 metadata, no `Mcp-Session-Id`, no HTTP+SSE.
+- **Read-only tenant-scoped tools** (Step 4): `list_projects` (keyset
+  pagination), RLS plus explicit tenant predicates, restricted app role.
+- **Guardrails** (Step 5): counted/structured redaction (fail-closed,
+  ReDoS-safe, conservative pattern set), identifier-only stderr audit sink,
+  128-bit CSPRNG correlation IDs, Unicode stripping + `<untrusted_data>`
+  framing (PR #11), Valkey token-bucket rate limiting (Step 5b, PR #10).
+- **HITL write path** (Step 6): `update_project_status` dry-run proposals,
+  scope model with the `403 insufficient_scope` gate, `/approve/:proposalId`
+  endpoint + MRTR `requestState` round, verified execution with TOCTOU
+  re-check, exactly-once receipts, and concurrent-replay protection.
+- **Durable audit ledger** (Step 7): append-only hash-chained
+  `audit.audit_events` (single global chain, JCS row hashes, advisory-locked
+  appends, triple append-only enforcement), every lifecycle decision and tool
+  call recorded in the same transaction as the state change (fail closed),
+  `/api/audit/verify|head|events` behind `mcp:audit` with the tenant forced to
+  the principal, and the minimal static console at `/console`.
+- No new runtime dependencies beyond `pg`/`zod`/`express`/SDK already in the
+  lockfile; Steps 5–7 added none.
 
 ### What does NOT exist yet
 
-- HITL approvals, receipts, stale-check (Step 6); the durable hash-chained
-  audit ledger (Step 7).
-- Mutating tools; `proposals`/`execution_receipts`/`audit_events` tables are
-  planned but not implemented (see ARCHITECTURE.md §6).
+- The Ed25519 copy/paste approval fallback (Step 6 remainder, deferred by
+  owner decision; `approval_grants` stays planned — see ARCHITECTURE.md §6).
+- Step 8 hardening and packaging: k6 benchmarks, ADRs, runnable demo,
+  benchmark report.
 - Production deployment; the server binds to `127.0.0.1` by design.
 
 ## How to run and verify
@@ -151,6 +159,23 @@ Keycloak needed. Modern/legacy request plumbing lives in
 - **Step 5 added no runtime dependencies.** Redaction/audit/correlation are
   in-repo modules on `node:crypto` / `node:stream`. Keep it that way unless a
   dependency clears the supply-chain bar.
+- **`appendAuditEvent` must run inside an explicit transaction.** The fork-
+  proof advisory lock is transaction-scoped; under autocommit it would be
+  released after the first statement, before the insert. Every call site
+  (write paths, read paths, gate denials) wraps it in `withTenantTransaction`
+  or an equivalent BEGIN/COMMIT; `UNIQUE(prev_hash)` is the backstop.
+- **Ledger rows reference proposals, so proposals are never deleted.** The
+  Step 6 STALE test used to delete its proposal as cleanup; the FK from
+  `audit.audit_events` (plus append-only rows) makes that impossible now.
+  Leave referenced rows in place — that is the point of the ledger.
+- **The ledger's first real execution is CI.** Docker-gated tests skip
+  locally without a daemon; PRs #19–#21 each ran their first real Postgres
+  execution in CI (all green on first push). Treat a green local `pnpm
+verify` as incomplete for ledger changes until CI confirms.
+- **Migrations grant to no role.** The app role may not exist when migrations
+  run, so `audit` schema grants (USAGE on schema + sequence, INSERT/SELECT on
+  the table) live in `test/helpers/postgres.ts` and must be mirrored in any
+  deployment setup.
 
 ## Definition of done (per change)
 
@@ -162,8 +187,9 @@ Docker-gated database tests.
 
 ## Immediate next steps
 
-1. Step 6 remainder: the Ed25519 copy/paste approval token and its round-trip test (then flip Step 6 to ✅ and refresh this file again).
-2. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it (Step 5 was flipped in PR #11; Step 6 is 🔶 while the fallback is pending).
+1. Step 8 (hardening and packaging): Testcontainers-based integration coverage is already in place per step; what remains is k6 benchmarks (baseline + guarded p50/p95/p99 with machine/runtime details and exact commands), CI gate review, ADRs, a benchmark report, and a runnable demo. No unmeasured p95 claims.
+2. Step 6 remainder (deferred, owner decision): the Ed25519 copy/paste approval token and its round-trip test; then flip Step 6 to ✅ and refresh this file again. Build it next to any approver surface that can mint tokens.
+3. Keep `docs/PLAN.md` status markers honest: flip a step to ✅ in the PR that completes it (Step 5 in PR #11, Step 7 in this PR; Step 6 stays 🔶 while the fallback is pending).
 
 ## Resolved decisions
 
@@ -172,5 +198,9 @@ Docker-gated database tests.
 - **Step 5 guardrails (merged, PR #8):** in-repo redactor (no logging/redaction library dependency) with a conservative default pattern set; fail-closed; correlation IDs via 128-bit CSPRNG (not UUIDv4, which is only 122 bits).
 - **Step 5 rate limiter (merged, PR #10):** Valkey-backed token bucket (atomic Lua) keyed from verified claims, HTTP `429`/`503` with `Retry-After`, `rate_limited`/`error` audit events; disabled when `VALKEY_URL` is unset.
 - **Step 5 untrusted-output hardening (PR #11):** full invisible-format strip including ZWJ/ZWNJ (security boundary over cosmetic script/emoji fidelity), framing with every angle bracket escaped, stripping before redaction.
-- **Step 6 canonical hashing (PR #12):** in-repo RFC 8785 implementation (no dependency); I-JSON-only input rejected with `CanonicalizationError`; `canonicalArgsHash = SHA256(JCS({ tenantId, toolName, args }))` shared with the future audit chain.
-- **Docs:** PLAN/ARCHITECTURE/HANDOFF landed via PR #5; the Step 3 verification-fix commit merged via PR #4; the 2026-12-21 PLAN amendment merged via PR #9; the Step 5 close-out refresh merged via PR #11; this refresh rides `feat/step-6-canonical-hash`.
+- **Step 6 canonical hashing (PR #12):** in-repo RFC 8785 implementation (no dependency); I-JSON-only input rejected with `CanonicalizationError`; `canonicalArgsHash = SHA256(JCS({ tenantId, toolName, args }))` shared with the audit chain (now built — one serializer for every security-relevant hash).
+- **Step 6 Ed25519 fallback (deferred by owner decision, 2026-12-23):** MRTR + the `/approve` endpoint cover every approver who can reach the server; the token path adds a second authorization surface with no minter until an approver console exists. Recorded in PLAN.md and PROTOCOL.md; `approval_grants` stays planned.
+- **Step 7 ledger topology (owner decision):** single global chain in the same database as business data (separate `audit` schema + grants) so receipt, audit row, and mutation share one transaction; a separate control-plane database is rejected. Every tool call is audited.
+- **Step 7 console surface (owner decision):** JSON API + minimal static page with the bearer token in `sessionStorage` — no new auth stack, no cookies, no build step, no third-party JS, strict CSP, GET-only. Approvals stay at `/approve/:proposalId`; the console has no approve/reject logic.
+- **Step 7 API semantics:** `/api/audit/events` forces the tenant to the verified principal (strict query schema rejects a `tenant` parameter); `/verify` and `/head` are chain-wide but disclose no row content; `/head` exists so an off-system witness can detect tail truncation (the one break the table alone cannot reveal).
+- **Docs:** PLAN/ARCHITECTURE/HANDOFF landed via PR #5; the Step 3 verification-fix commit merged via PR #4; the 2026-12-21 PLAN amendment merged via PR #9; the Step 5 close-out refresh merged via PR #11; the Step 6 close-out refresh merged via PR #18; this refresh is the Step 7 close-out.

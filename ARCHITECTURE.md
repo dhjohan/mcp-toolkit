@@ -84,7 +84,12 @@ Node engine floor above this repository's `>=22.0.0` contract.
     │   │   ├── verifier.ts # Keycloak JWT verification (jose) → VerifiedPrincipal
     │   │   └── principal.ts# tenantFromPrincipal / hasScope (single read paths)
     │   ├── audit/
-    │   │   └── audit.ts    # AuditEvent/AuditSink + fail-closed stderr sink
+    │   │   ├── audit.ts    # AuditEvent/AuditSink + fail-closed stderr sink (diagnostics)
+    │   │   ├── ledger.ts   # Append-only hash-chain writer (advisory lock, JCS row hashes)
+    │   │   ├── verify.ts   # Chain walk: recompute row hashes, check prev_hash links
+    │   │   └── routes.ts   # /api/audit verify/head/events (bearer + mcp:audit)
+    │   ├── console/
+    │   │   └── console.ts  # Static audit console page (sessionStorage token, strict CSP)
     │   ├── db/
     │   │   ├── pool.ts     # createPool + withTenantTransaction (SET LOCAL app.tenant_id)
     │   │   ├── migrate.ts  # Idempotent, advisory-locked migration runner (+ db:migrate CLI)
@@ -101,6 +106,9 @@ Node engine floor above this repository's `>=22.0.0` contract.
         │   ├── auth-fixture.ts # Authenticated-request fixtures
         │   └── postgres.ts     # Testcontainers PostgreSQL + restricted app role
         ├── audit.test.ts       # Audit sink, correlation IDs, audit emission
+        ├── audit-ledger.test.ts # Ledger writer: chain links, concurrency, append-only (Docker-gated)
+        ├── audit-api.test.ts   # Verify/head/events API, tamper detection (Docker-gated)
+        ├── console.test.ts     # Console mounting, CSP, no credential material
         ├── config.test.ts
         ├── redact.test.ts      # Redaction patterns + false-positive guards
         ├── verifier.test.ts
@@ -213,8 +221,13 @@ server. All are in-repo (no new runtime dependencies) and fail closed.
   identifier-only `AuditEvent` (correlation id, tenant, actor, tool, outcome) —
   never arguments, results, or tokens — through an injectable `AuditSink`. The
   default sink writes JSON lines to stderr and rejects on write error, so a
-  request is not served unaudited (fail closed). The durable, hash-chained
-  ledger is Step 7.
+  request is not served unaudited (fail closed). The sink is best-effort
+  diagnostics; the authoritative record is the durable, hash-chained ledger
+  (`src/audit/ledger.ts`, Step 7): append-only, single global chain, row
+  hashes over the same JCS encoder as `canonicalArgsHash`, arguments stored
+  only after counted redaction, and every lifecycle decision committed in the
+  same transaction as the state change it describes. Ledger writes fail
+  closed: an operation that cannot record its audit row does not commit.
 - **Correlation IDs** (`src/observability/correlation.ts`): 128-bit CSPRNG
   identifiers. UUIDv4 is rejected because it carries only 122 random bits,
   below the project's 128-bit entropy floor for token-like values.
@@ -224,10 +237,11 @@ server. All are in-repo (no new runtime dependencies) and fail closed.
 
 ## 6. Database schema
 
-**Status: Step 4 implemented** (`tenants`, `projects`, `schema_migrations`).
-Steps 6–7 entities (`proposals`, `execution_receipts`, `audit_events`,
-`approval_grants`) remain **planned, not implemented** — recorded here so the
-shape is not lost.
+**Status: Steps 4, 6, and 7 implemented** (`tenants`, `projects`,
+`schema_migrations`, `proposals`, `execution_receipts`, `audit.audit_events`).
+The optional `approval_grants` entity remains **planned, not implemented** —
+it belongs to the deferred Ed25519 copy/paste approval fallback — recorded
+here so the shape is not lost.
 
 ### Implemented (Step 4)
 
@@ -257,14 +271,14 @@ RLS actually applies; migrations/seeding run with a privileged connection.
 registered** (fail closed). Queries are parameterized only — no caller- or
 model-supplied SQL or ordering reaches the database.
 
-### Planned (Steps 6–7, not implemented)
+### Implemented (Steps 6–7) and remaining planned entity
 
-| Planned entity                            | Purpose                                               | Invariants (binding once built)                                                                                        |
-| ----------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `proposals`                               | Dry-run previews for mutating tools awaiting approval | Status transitions by Postgres only; row-versioned for stale detection; approved preview must match commit-time state  |
-| `execution_receipts`                      | Exactly-once record of an executed proposal           | Unique `proposal_id`; inserted in the same business transaction as the mutation                                        |
-| `audit_events`                            | Append-only hash-chained audit log                    | Hash chain over canonical serialization; trigger-enforced no-update/no-delete; tamper-evident (not superuser-proof)    |
-| `approval_grants` (if fallback path used) | One-time, argument-bound approval tokens              | Single-use; bound to proposal id, requester, tenant, tool, canonical argument hash, nonce; expiry enforced server-side |
+| Entity                                                                       | Purpose                                               | Invariants (enforced)                                                                                                                                                                              |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `proposals` (Step 6)                                                         | Dry-run previews for mutating tools awaiting approval | Status transitions by Postgres only; row-versioned for stale detection; approved preview must match commit-time state                                                                              |
+| `execution_receipts` (Step 6)                                                | Exactly-once record of an executed proposal           | Unique `proposal_id`; inserted in the same business transaction as the mutation                                                                                                                    |
+| `audit.audit_events` (Step 7)                                                | Append-only hash-chained audit log                    | Hash chain over canonical (RFC 8785) serialization; triple-enforced append-only (grants + row trigger + TRUNCATE trigger); `UNIQUE(prev_hash)` rejects forks; tamper-evident (not superuser-proof) |
+| `approval_grants` — **planned, not implemented** (deferred Ed25519 fallback) | One-time, argument-bound approval tokens              | Single-use; bound to proposal id, requester, tenant, tool, canonical argument hash, nonce; expiry enforced server-side                                                                             |
 
 Planned boundary rules (from PLAN_REVIEW, still binding):
 
@@ -282,7 +296,7 @@ Planned boundary rules (from PLAN_REVIEW, still binding):
 4. No token passthrough: bearer tokens never reach databases, logs, downstream services, tool output, or approval flows.
 5. Redaction of secrets/PII happens before any output reaches a model or a log.
 6. Mutating tools require a server-side authorization decision; client-side confirmation is not authorization.
-7. Audit (when built) is append-only and tamper-evident; triggers and chain order are never bypassed for convenience.
+7. Audit is append-only and tamper-evident; triggers and chain order are never bypassed for convenience.
 8. MCP stays stateless; no `Mcp-Session-Id`, no HTTP+SSE, per-request server instances only.
 9. Wire behavior changes land with `docs/PROTOCOL.md` and contract tests in the same commit.
 10. Environment/config fails closed; secrets never appear in source, tests, fixtures, issues, docs, or logs.
@@ -312,8 +326,9 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 - Redaction's default set covers secrets, email, and IPv4. Credit-card, phone, and national-ID patterns are intentionally excluded because they false-positive against opaque UUIDs/timestamps; add them behind configuration once tuned.
 - Audience/issuer pins one Keycloak realm; multi-issuer federation is out of scope.
 - `alg` allowlist is RS256/ES256; no JWE/encrypted tokens.
-- The Step 5 audit sink writes JSON lines to stderr; the durable, hash-chained, tamper-evident ledger is Step 7.
-- Audit hash chain (when built) is tamper-evident, not tamper-proof against a database superuser; signed chain-head checkpoints are a possible enhancement.
+- The Step 5 audit sink writes JSON lines to stderr and stays as best-effort diagnostics; the durable, hash-chained, tamper-evident ledger (Step 7) is the authoritative record and fails closed.
+- The audit hash chain is tamper-evident, not tamper-proof against a database superuser (who can disable triggers and rewrite rows); `GET /api/audit/head` lets an off-system witness detect tail truncation, and signed chain-head checkpoints remain a considered, unbuilt enhancement.
+- The audit console is a minimal debugging surface (read-only, GET-only, sessionStorage bearer token); it has no approve/reject logic — approvals stay at the `/approve/:proposalId` endpoint.
 - Database integration tests (`test/db.test.ts`) require a Docker daemon; they are skipped where Docker is unavailable (e.g. a Windows box without Docker Desktop) and run for real in CI.
 - `pnpm audit` reports four **moderate** advisories in the dev-only `testcontainers` tree (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver`). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
 - Step 3 merged via PR #4, Step 4 merged via PR #6; Step 5 guardrails on `feat/step-5-guardrails`, 2026-12-22.

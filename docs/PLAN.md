@@ -160,7 +160,7 @@ receipts, concurrent replay). Remaining: the Ed25519 copy/paste fallback token
 and its round-trip test; the Valkey nonce fence was left out because
 PostgreSQL alone provides exactly-once.
 
-### Step 7 — Audit and console ⬜
+### Step 7 — Audit and console ✅
 
 **Ledger (`audit_events`), in the same database as business data** (separate
 schema + grants) so the receipt, audit row, and mutation share one transaction;
@@ -188,6 +188,18 @@ considered enhancement.
 
 **Console:** approvals (diff viewer, blast radius, TTL, approve/reject) and
 audit (filterable log + "Verify Chain Integrity") views, minimal by design.
+
+**Status:** delivered via PRs #19–#22 — ledger schema and writer (single
+global chain, same database, JCS row hashes, triple append-only enforcement),
+wiring of every lifecycle decision and tool call (same transaction where one
+exists; fail closed), the verification/head/tenant-scoped query API behind
+`mcp:audit`, and the minimal static console (sessionStorage bearer token,
+strict CSP, no build step, GET-only). Two owner-approved deviations from the
+text above: the console ships the audit view only — approvals stay at the
+existing `/approve/:proposalId` endpoint, with no in-console approve/reject
+logic — and `/api/audit/head` was added so an off-system witness can detect
+tail truncation. Tamper-evident, not superuser-proof; signed chain-head
+checkpoints remain a considered, unbuilt enhancement.
 
 ### Step 8 — Hardening and packaging ⬜
 
