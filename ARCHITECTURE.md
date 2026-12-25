@@ -1,8 +1,8 @@
 # MCP Guard — Architecture
 
-**Last updated:** 2026-12-22 · **Status:** Steps 1–4 merged to `main`; Step 5
-guardrails (redaction + audit) on `feat/step-5-guardrails` · **Binding rules:**
-[AGENTS.md](AGENTS.md)
+**Last updated:** 2026-12-25 · **Status:** Steps 1–7 merged to `main` (Step 6
+complete except the deferred Ed25519 fallback); Step 8 pending · **Binding
+rules:** [AGENTS.md](AGENTS.md)
 
 This document describes the system as it exists today, plus explicitly marked
 planned elements. Where the two differ, the present tense refers to what is in
@@ -11,16 +11,16 @@ the tree, not to the plan.
 ## 1. What this is
 
 A security-first MCP server for the modern (`2026-07-28`) Model Context
-Protocol, served statelessly over Streamable HTTP. Today it exposes read-only
-tools behind an OAuth 2.1 resource-server wall, with tenant-isolated data
-access (Step 4) and output redaction plus an audit sink (Step 5). It is
-**not** a production authorization boundary yet: it binds to loopback only, and
-later milestones (rate limiting, approvals/mutations, the durable audit chain)
-are unimplemented.
-
-Non-goals for the current milestone: no rate limiting, no mutation paths, no
-durable/hash-chained audit ledger. Those are Steps 5b–8 of
-[docs/PLAN.md](docs/PLAN.md).
+Protocol, served statelessly over Streamable HTTP. Today it exposes
+read-only tools and an approval-gated mutation path behind an OAuth 2.1
+resource-server wall, with tenant-isolated data access (Step 4), output
+redaction, audit events, and correlation IDs (Step 5), Valkey-backed rate
+limiting (Step 5b), a HITL write path with dry-run proposals, MRTR approval,
+and verified exactly-once execution (Step 6), and a durable, hash-chained
+audit ledger with a verification/query API and a minimal console (Step 7). It
+is **not** a production authorization boundary yet: it binds to loopback only,
+and Step 8 (hardening and packaging: benchmarks, ADRs, demo) of
+[docs/PLAN.md](docs/PLAN.md) is pending.
 
 ## 2. Tech stack (exact versions)
 
@@ -43,9 +43,11 @@ packages.
 | Container tests        | `testcontainers`                                               | `11.14.0` (dev; pinned below 12.x, which requires Node ≥ 22.22) |
 | Lint / format          | `eslint` / `typescript-eslint` / `prettier`                    | `10.17.0` / `8.76.0` / `3.10.3`                                 |
 
-PostgreSQL is the only datastore; no cache or queue is deployed yet. The
-`testcontainers` major is deliberately held at 11.x because 12.1.0+ raises the
-Node engine floor above this repository's `>=22.0.0` contract.
+PostgreSQL is the only authoritative datastore; Valkey is an optional
+accelerator/fence for rate limiting (Step 5b) and is never a correctness
+boundary. The `testcontainers` major is deliberately held at 11.x because
+12.1.0+ raises the Node engine floor above this repository's `>=22.0.0`
+contract.
 
 ## 3. Folder structure
 
@@ -73,49 +75,77 @@ Node engine floor above this repository's `>=22.0.0` contract.
     ├── package.json
     ├── tsconfig.json / tsconfig.build.json
     ├── migrations/         # Numbered .sql schema migrations (applied by db:migrate)
-    │   └── 0001_init.sql
+    │   ├── 0001_init.sql   # tenants, projects (RLS)
+    │   ├── 0002_proposals.sql # proposals, execution_receipts (state machine, receipts)
+    │   └── 0003_audit_ledger.sql # audit schema: append-only hash-chained audit_events
     ├── src/
     │   ├── index.ts        # Entrypoint: loadConfig → createApp → listen (SIGINT/SIGTERM close)
-    │   ├── app.ts          # Express wiring: /healthz, RFC 9728 metadata, bearer wall, /mcp, pool lifecycle
+    │   ├── app.ts          # Express wiring: /healthz, metadata, bearer walls, /mcp, /approve, /api/audit, /console
     │   ├── config.ts       # zod-validated env → AppConfig (fail-closed)
     │   ├── server.ts       # Per-request McpServer factory; scope-filtered tool registration
-    │   ├── auth/
-    │   │   ├── verifier.ts # Keycloak JWT verification (jose) → VerifiedPrincipal
-    │   │   └── principal.ts# tenantFromPrincipal / hasScope (single read paths)
+    │   ├── approval/
+    │   │   ├── execution.ts # Phase C verified execution (TOCTOU re-check, receipts)
+    │   │   ├── routes.ts    # /approve/:proposalId (GET summary, POST decision)
+    │   │   ├── service.ts   # Proposal decisions + separation of duties
+    │   │   └── state.ts     # HMAC codec sealing the MRTR requestState
     │   ├── audit/
     │   │   ├── audit.ts    # AuditEvent/AuditSink + fail-closed stderr sink (diagnostics)
     │   │   ├── ledger.ts   # Append-only hash-chain writer (advisory lock, JCS row hashes)
     │   │   ├── verify.ts   # Chain walk: recompute row hashes, check prev_hash links
     │   │   └── routes.ts   # /api/audit verify/head/events (bearer + mcp:audit)
+    │   ├── auth/
+    │   │   ├── verifier.ts # Keycloak JWT verification (jose) → VerifiedPrincipal
+    │   │   ├── principal.ts# tenantFromPrincipal / hasScope / userIdFromPrincipal
+    │   │   ├── scopes.ts   # Scope model (read/write/approve/audit) + tool→scope table
+    │   │   └── scope-gate.ts # Invocation-time 403 insufficient_scope gate
+    │   ├── canonical/
+    │   │   └── jcs.ts      # RFC 8785 canonicalization + canonicalArgsHash (shared hashing)
     │   ├── console/
     │   │   └── console.ts  # Static audit console page (sessionStorage token, strict CSP)
     │   ├── db/
     │   │   ├── pool.ts     # createPool + withTenantTransaction (SET LOCAL app.tenant_id)
     │   │   ├── migrate.ts  # Idempotent, advisory-locked migration runner (+ db:migrate CLI)
-    │   │   ├── projects.ts # Parameterized, tenant-predicated repository (listProjects)
+    │   │   ├── projects.ts # Parameterized, tenant-predicated repository (list/update)
+    │   │   ├── proposals.ts# Proposal persistence (UUIDv7 ids, TTL)
+    │   │   ├── dryrun.ts   # Tenant transaction that always rolls back (exact preview)
+    │   │   ├── ids.ts      # UUIDv7 generation
     │   │   └── seed.ts     # Synthetic demo seed (+ db:seed CLI)
     │   ├── observability/
     │   │   └── correlation.ts # 128-bit CSPRNG correlation identifiers
-    │   └── redact/
-    │       └── redact.ts   # Secret/PII redaction (fail-closed), applied to tool output
+    │   ├── ratelimit/
+    │   │   ├── gate.ts     # Express middleware: 429/503 fail-closed + audit
+    │   │   ├── limiter.ts  # Token-bucket policy + store interface
+    │   │   └── redis.ts    # Valkey backend (atomic Lua script)
+    │   ├── redact/
+    │   │   └── redact.ts   # Secret/PII redaction (fail-closed, counted), applied to output
+    │   └── security/
+    │       └── untrusted.ts # Unicode stripping + <untrusted_data> framing
     └── test/
         ├── helpers/
         │   ├── mcp-http.ts     # Shared modern/legacy request builders (use these)
         │   ├── oidc.ts         # Local OIDC/JWKS fixture for verifier tests
         │   ├── auth-fixture.ts # Authenticated-request fixtures
-        │   └── postgres.ts     # Testcontainers PostgreSQL + restricted app role
+        │   ├── postgres.ts     # Testcontainers PostgreSQL + restricted app role
+        │   ├── valkey.ts       # Testcontainers Valkey for rate-limit tests
+        │   └── fake-secrets.ts # Secret-shaped test values (no contiguous literals)
+        ├── approval.test.ts    # requestState binding, approval endpoint, MRTR round trip
         ├── audit.test.ts       # Audit sink, correlation IDs, audit emission
         ├── audit-ledger.test.ts # Ledger writer: chain links, concurrency, append-only (Docker-gated)
         ├── audit-api.test.ts   # Verify/head/events API, tamper detection (Docker-gated)
-        ├── console.test.ts     # Console mounting, CSP, no credential material
         ├── config.test.ts
-        ├── redact.test.ts      # Redaction patterns + false-positive guards
-        ├── verifier.test.ts
+        ├── console.test.ts     # Console mounting, CSP, no credential material
         ├── db.test.ts          # Migration/RLS/pagination/integration (Docker-gated)
+        ├── ids.test.ts         # UUIDv7 shape/ordering
+        ├── jcs.test.ts         # RFC 8785 canonicalization + canonicalArgsHash
         ├── mcp.integration.test.ts
         ├── mcp.modern-protocol.test.ts
         ├── mcp.legacy-protocol.test.ts
-        └── mcp.response-modes.test.ts
+        ├── mcp.response-modes.test.ts
+        ├── ratelimit.test.ts   # Token bucket, gate 429/503, real Valkey script (Docker-gated)
+        ├── redact.test.ts      # Redaction patterns + false-positive guards
+        ├── scopes.test.ts      # Scope metadata, discovery filtering, 403 gate
+        ├── untrusted.test.ts   # Unicode stripping, framing, escaping
+        └── verifier.test.ts
 ```
 
 `dist/`, `node_modules/`, and coverage output are never committed.
@@ -157,11 +187,16 @@ Express app (app.ts)
   ├─ /.well-known/oauth-protected-resource[/<resource-path>] → 200 RFC 9728 metadata (public; path-aware)
   └─ /mcp                        → requireBearerAuth (SDK middleware)
         ├─ missing/invalid/expired/wrong-audience token → 401 + WWW-Authenticate
-        └─ valid → createMcpHandler (per-request, stateless)
+        ├─ rate-limit gate (when VALKEY_URL set) → 429/503 fail closed
+        └─ valid → scope gate → createMcpHandler (per-request, stateless)
               └─ buildServer(authInfo, requiredScope, { pool })
                     ├─ scope absent → zero tools registered
-                    ├─ scope present → get_server_status registered
-                    └─ + pool configured → list_projects registered (tenant-scoped)
+                    ├─ read scope → get_server_status + list_projects (tenant-scoped)
+                    └─ + mcp:write + pool → update_project_status (proposal/execute)
+
+Other mounts, each behind the same bearer wall and only when DATABASE_URL is
+set: /approve/:proposalId (Step 6 decisions, mcp:approve), /api/audit (Step 7
+verify/head/events, mcp:audit), /console (Step 7 static page, public).
 ```
 
 `createApp` builds the PostgreSQL pool once (when `DATABASE_URL` is set) and
@@ -230,9 +265,12 @@ server. All are in-repo (no new runtime dependencies) and fail closed.
 - **Correlation IDs** (`src/observability/correlation.ts`): 128-bit CSPRNG
   identifiers. UUIDv4 is rejected because it carries only 122 random bits,
   below the project's 128-bit entropy floor for token-like values.
-- **Rate limiting: not implemented.** The Valkey-backed limiter is deferred to
-  Step 5b (it introduces new infrastructure and a dependency, so it is kept as
-  its own slice).
+- **Rate limiting** (`src/ratelimit/`, Step 5b): when `VALKEY_URL` is set,
+  every authenticated `POST /mcp` consumes one token from a per-user bucket
+  (`rl:{tenantId}:{userId}:{tier}`, built from verified claims only) via one
+  atomic Lua script. Exhaustion answers `429` with `Retry-After` plus a
+  `rate_limited` audit event (and a ledger row); an unreachable backend fails
+  closed with `503` — never a free pass. Unset `VALKEY_URL` disables the gate.
 
 ## 6. Database schema
 
@@ -289,7 +327,7 @@ Planned boundary rules (from PLAN_REVIEW, still binding):
 
 ## 7. Core invariants
 
-1. `/mcp` binds to `127.0.0.1` only, until the auth milestone is merged and reviewed. Any other bind requires an explicit, separately reviewed change.
+1. `/mcp` binds to `127.0.0.1` only. Any other bind requires an explicit, separately reviewed change.
 2. Tenant identity comes from verified tokens only — never from tool arguments, query params, or client headers.
 3. Authorization at discovery/filtering time **and** invocation time.
 4. No token passthrough: bearer tokens never reach databases, logs, downstream services, tool output, or approval flows.
@@ -321,7 +359,7 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 ## 9. Known limitations
 
 - Loopback-only binding; no TLS termination in-repo (put a real proxy/terminator in front for anything beyond local dev).
-- No rate limiting yet (deferred to Step 5b) and no mutating-tool persistence (Step 6). Redaction, the audit sink, and correlation IDs landed in Step 5; read-only persistence landed in Step 4.
+- Mutating tools require an approval round (MRTR or the `/approve` endpoint); there is no unattended write path. The Ed25519 copy/paste fallback is deferred by owner decision, so `approval_grants` stays planned.
 - Redaction's default set covers secrets, email, and IPv4. Credit-card, phone, and national-ID patterns are intentionally excluded because they false-positive against opaque UUIDs/timestamps; add them behind configuration once tuned.
 - Audience/issuer pins one Keycloak realm; multi-issuer federation is out of scope.
 - `alg` allowlist is RS256/ES256; no JWE/encrypted tokens.
@@ -330,7 +368,7 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 - The audit console is a minimal debugging surface (read-only, GET-only, sessionStorage bearer token); it has no approve/reject logic — approvals stay at the `/approve/:proposalId` endpoint.
 - Database integration tests (`test/db.test.ts`) require a Docker daemon; they are skipped where Docker is unavailable (e.g. a Windows box without Docker Desktop) and run for real in CI.
 - `pnpm audit` reports four **moderate** advisories in the dev-only `testcontainers` tree (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver`). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
-- Step 3 merged via PR #4, Step 4 merged via PR #6; Step 5 guardrails on `feat/step-5-guardrails`, 2026-12-22.
+- Steps 1–7 are merged to `main`; the per-step PR mapping lives in the `docs/PLAN.md` step headings. Open items: the deferred Ed25519 approval fallback (Step 6) and Step 8 hardening/packaging.
 
 ## 10. Verification
 
