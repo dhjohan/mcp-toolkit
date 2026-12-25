@@ -1,6 +1,6 @@
 # MCP Guard — Implementation Plan
 
-**Status:** Living document. **Last updated:** 2026-12-21
+**Status:** Living document. **Last updated:** 2026-12-25
 **Review record:** [PLAN_REVIEW.md](PLAN_REVIEW.md) — the 2026-12-18 review of the original proposal. This document is the canonical plan; PLAN_REVIEW.md is kept as the historical review it came from.
 **Architecture reference:** [../ARCHITECTURE.md](../ARCHITECTURE.md)
 
