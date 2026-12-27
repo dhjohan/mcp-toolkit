@@ -18,10 +18,11 @@ import { MCP_APPROVE_SCOPE } from "../auth/scopes.js";
 import { sendInsufficientScope } from "../auth/scope-gate.js";
 import { withTenantTransaction } from "../db/pool.js";
 import { newCorrelationId } from "../observability/correlation.js";
-import { redactStructured } from "../redact/redact.js";
+import { redactStructured, redactText } from "../redact/redact.js";
 import {
   frameUntrustedData,
   sanitizeStructured,
+  stripDangerousFormatCharacters,
 } from "../security/untrusted.js";
 import {
   decideProposal,
@@ -49,7 +50,7 @@ function principalOf(request: Request): AuthInfo | undefined {
   return (request as Request & { auth?: AuthInfo }).auth;
 }
 
-/** Frames free-text columns of a stored preview row. */
+/** Frames free-text columns of a stored preview row: strip -> redact -> frame. */
 function framePreview(value: unknown): unknown {
   if (value === null || typeof value !== "object") {
     return value;
@@ -58,7 +59,9 @@ function framePreview(value: unknown): unknown {
   const framed: Record<string, unknown> = { ...row };
   for (const field of ["name", "status"]) {
     if (typeof row[field] === "string") {
-      framed[field] = frameUntrustedData(row[field]);
+      framed[field] = frameUntrustedData(
+        redactText(stripDangerousFormatCharacters(row[field])),
+      );
     }
   }
   return framed;
@@ -108,8 +111,12 @@ export function createApprovalRouter(options: ApprovalRouterOptions): Router {
       return;
     }
 
-    response.status(200).json(
-      redactStructured(
+    // The non-framed fields are redacted/stripped as usual; the before/after
+    // previews already ran the strip -> redact -> frame pipeline in
+    // framePreview, so they are merged in afterwards — nothing re-processes
+    // the framed text and the real tags stay guaranteed intact.
+    response.status(200).json({
+      ...redactStructured(
         sanitizeStructured({
           proposalId: summary.proposalId,
           toolName: summary.toolName,
@@ -118,11 +125,11 @@ export function createApprovalRouter(options: ApprovalRouterOptions): Router {
           expiresAt: summary.expiresAt.toISOString(),
           affectedRows: summary.affectedRows,
           canonicalArgsHash: summary.canonicalArgsHash,
-          before: framePreview(summary.before),
-          after: framePreview(summary.after),
         }),
       ),
-    );
+      before: framePreview(summary.before),
+      after: framePreview(summary.after),
+    });
   });
 
   router.post("/:proposalId", async (request: Request, response: Response) => {

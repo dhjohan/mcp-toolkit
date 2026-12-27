@@ -5,6 +5,11 @@ import {
   redactStructured,
   redactText,
 } from "../src/redact/redact.js";
+import {
+  frameUntrustedData,
+  UNTRUSTED_DATA_CLOSE,
+  UNTRUSTED_DATA_OPEN,
+} from "../src/security/untrusted.js";
 import { fakeSecrets } from "./helpers/fake-secrets.js";
 
 describe("redactText", () => {
@@ -90,6 +95,29 @@ describe("redactText", () => {
     expect(redactText(cursor)).toBe(cursor);
   });
 
+  it("keeps the frame's real tags intact when redacting already-framed text", () => {
+    // Defense in depth: even when called on framed text (e.g. by mistake),
+    // the connection_string pattern must not eat the </untrusted_data> tag.
+    const framed = frameUntrustedData(fakeSecrets.connectionString());
+    const result = redactText(framed);
+
+    expect(result).toBe(
+      `${UNTRUSTED_DATA_OPEN}${REDACTED}${UNTRUSTED_DATA_CLOSE}`,
+    );
+    expect(result.split(UNTRUSTED_DATA_CLOSE)).toHaveLength(2);
+  });
+
+  it("completes quickly on an adversarial 10k-char local part (no @)", () => {
+    // 10,000 chars of "a." — the bounded email pattern must not scan
+    // quadratically (there is a `.` in every position and no `@`).
+    const adversarial = "a.".repeat(5000);
+
+    const start = performance.now();
+    redactText(adversarial);
+    // Threshold is generous for slow CI; the point is that this does not blow up.
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it("fails closed to the placeholder and never throws", () => {
     const inputs = [
       "",
@@ -128,6 +156,20 @@ describe("redactStructured", () => {
   it("preserves non-string primitives and structure", () => {
     const input = { count: 3, ok: true, nothing: null, list: [1, 2, 3] };
     expect(redactStructured(input)).toEqual(input);
+  });
+
+  it("never lets an own __proto__ key mutate the result's prototype", () => {
+    const input = JSON.parse('{"__proto__":{"polluted":true}}');
+    const result = redactStructured(input) as Record<string, unknown>;
+
+    expect(Object.prototype.hasOwnProperty.call(result, "__proto__")).toBe(
+      true,
+    );
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    // And the global prototype is not polluted by the assignment.
+    expect(
+      (Object.prototype as Record<string, unknown>).polluted,
+    ).toBeUndefined();
   });
 
   it("passes through top-level non-objects", () => {

@@ -10,8 +10,8 @@ invalid, expired, or wrong-audience token is rejected with `401` and a
 `WWW-Authenticate: Bearer` challenge before any MCP dispatch. Tool visibility
 and invocation are gated on scopes (see Scopes). When a rate-limit backend is
 configured, authenticated POSTs are also throttled per verified user (see
-Rate limiting). Tool output is redacted, stripped of invisible format
-controls, and free text is framed as untrusted data (see Tool output
+Rate limiting). Tool output is stripped of invisible format controls,
+redacted, and free text is framed as untrusted data (see Tool output
 sanitization). It is not yet a complete authorization boundary — there is no
 mutation path or approval flow — and it must not be exposed beyond loopback.
 
@@ -146,17 +146,21 @@ Denials emit an identifier-only audit event with `tool: "rate_limit"` and
 
 Every tool result passes through three stages before it reaches a model:
 
-1. **Framing** of free-text database fields: the value is wrapped as
+1. **Unicode stripping** of invisible format controls (zero-width characters,
+   bidi overrides and isolates, BOM; including ZWJ/ZWNJ, soft hyphen \u00AD,
+   combining grapheme joiner \u034F, and the Unicode tag characters
+   U+E0000–U+E007F) from every string.
+2. **Redaction** of secrets and PII, so secrets cannot be split by zero-width
+   characters and `&` escaping cannot break matching.
+3. **Framing** of free-text database fields as
    `<untrusted_data>…</untrusted_data>`.
-2. **Unicode stripping** of invisible format controls (zero-width characters,
-   bidi overrides and isolates, BOM; including ZWJ/ZWNJ) from every string.
-3. **Redaction** of secrets and PII.
 
 Inside the frame, `&`, `<`, and `>` are escaped (`&amp;`, `&lt;`, `&gt;`), so
 data can never forge a tag: a literal `</untrusted_data>` in the data appears
 as `&lt;/untrusted_data&gt;`. Framing applies to free text (`list_projects`
 `name` and `status`); opaque server-generated values (`id`, `createdAt`) and
-the pagination cursor are never framed, and the cursor round-trips unchanged.
+the pagination cursor are never framed (the cursor is only stripped and
+redacted, which leaves it byte-for-byte identical, so it round-trips unchanged).
 
 Exact error messages are SDK-provided and may change between SDK releases;
 the HTTP status and JSON-RPC code are the stable contract.
