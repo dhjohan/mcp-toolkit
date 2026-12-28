@@ -54,6 +54,14 @@ describe("stripDangerousFormatCharacters", () => {
     // A lone surrogate is not a format control; it passes through untouched.
     expect(stripDangerousFormatCharacters("\uD800x")).toBe("\uD800x");
   });
+
+  it("strips soft hyphen, combining grapheme joiner, and Unicode tag characters", () => {
+    // U+00AD soft hyphen, U+034F combining grapheme joiner, U+E0041 tag A.
+    const input = "x\u00ADy\u034Fz\u{E0041}w";
+    expect(stripDangerousFormatCharacters(input)).toBe("xyzw");
+    // Lone surrogates remain untouched under the /gu pattern.
+    expect(stripDangerousFormatCharacters("\uD800x")).toBe("\uD800x");
+  });
 });
 
 describe("frameUntrustedData", () => {

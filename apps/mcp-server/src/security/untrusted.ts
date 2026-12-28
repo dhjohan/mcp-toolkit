@@ -12,9 +12,13 @@
  *   `<untrusted_data>` markers, with every angle bracket (and ampersand)
  *   escaped inside, so the data can never forge a tag of its own.
  *
- * Ordering with redaction matters: stripping runs first, because an attacker
- * could otherwise split a secret with zero-width characters and slip it past
- * the redaction patterns. Redaction is applied last, after framing.
+ * Ordering with redaction matters. The pipeline is strip → redact → frame:
+ * stripping runs first, because an attacker could otherwise split a secret
+ * with zero-width characters and slip it past the redaction patterns, and
+ * redaction runs before framing so the frame markers are only ever added to
+ * already-redacted content. Lone surrogates (e.g. a lone `\uD800`) are not
+ * format controls and remain untouched — the pattern uses the `/gu` flag, so
+ * it matches per code point and a lone surrogate cannot match any range.
  */
 
 /**
@@ -23,9 +27,11 @@
  * This is deliberately the full set, including U+200C (ZWNJ) and U+200D (ZWJ):
  * they are legitimate in emoji sequences and some scripts, but they are just
  * as usable to hide text, and a security boundary is worth the cosmetic cost.
+ * Soft hyphen, combining grapheme joiner, and the Unicode tag characters
+ * (U+E0000–U+E007F) are included as well; the tag range requires the `/u` flag.
  */
 const DANGEROUS_FORMAT_CHARACTERS =
-  /[\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g;
+  /[\u034F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u{E0000}-\u{E007F}]/gu;
 
 /** Opening marker of the untrusted-data frame. */
 export const UNTRUSTED_DATA_OPEN = "<untrusted_data>";

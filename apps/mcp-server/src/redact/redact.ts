@@ -33,12 +33,12 @@ const SECRET_RULES: readonly Rule[] = [
   {
     name: "private_key",
     pattern:
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+      /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g,
   },
   {
-    // scheme://user:password@host — catch database/API connection strings.
+    // scheme://user:password@host — stop at angle brackets as defense in depth.
     name: "connection_string",
-    pattern: /\b[a-z][a-z0-9+.-]{1,32}:\/\/[^\s/:@]+:[^\s/@]+@[^\s]+/gi,
+    pattern: /\b[a-z][a-z0-9+.-]{1,32}:\/\/[^\s/:@<>]+:[^\s/@<>]+@[^\s<>]+/gi,
   },
   {
     name: "jwt",
@@ -77,7 +77,7 @@ const SECRET_RULES: readonly Rule[] = [
 const PII_RULES: readonly Rule[] = [
   {
     name: "email",
-    pattern: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+    pattern: /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}/g,
   },
   {
     name: "ipv4",
@@ -185,7 +185,14 @@ function redactValueCounted(
     for (const [key, item] of Object.entries(
       value as Record<string, unknown>,
     )) {
-      result[key] = redactValueCounted(item, addCount);
+      // An own key named "__proto__" must not mutate the returned object's
+      // prototype; define the property instead of assigning to it.
+      Object.defineProperty(result, key, {
+        value: redactValueCounted(item, addCount),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     return result;
   }

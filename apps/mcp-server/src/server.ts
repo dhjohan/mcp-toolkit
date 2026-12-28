@@ -35,10 +35,15 @@ import {
   type ProjectPreviewRow,
 } from "./db/projects.js";
 import { newCorrelationId } from "./observability/correlation.js";
-import { redactStructured, redactStructuredCounted } from "./redact/redact.js";
+import {
+  redactStructured,
+  redactStructuredCounted,
+  redactText,
+} from "./redact/redact.js";
 import {
   frameUntrustedData,
   sanitizeStructured,
+  stripDangerousFormatCharacters,
 } from "./security/untrusted.js";
 
 export const SERVER_NAME = "mcp-guard";
@@ -120,6 +125,17 @@ export type ServerDependencies = {
 };
 
 /**
+ * Pipeline for untrusted DB free text: strip -> redact -> frame.
+ *
+ * Deliberately local to the server (kept out of `untrusted.ts`, which stays a
+ * dependency-free module): it composes the strip from `untrusted.ts` with the
+ * redaction from `redact.ts`, then frames the result.
+ */
+function hardenUntrustedField(value: string): string {
+  return frameUntrustedData(redactText(stripDangerousFormatCharacters(value)));
+}
+
+/**
  * Frames the free-text columns of a preview row as untrusted data, exactly
  * like `list_projects` does for its output. `id` is opaque and left as-is.
  */
@@ -131,8 +147,8 @@ function frameProjectRow(
   }
   return {
     ...row,
-    name: frameUntrustedData(row.name),
-    status: frameUntrustedData(row.status),
+    name: hardenUntrustedField(row.name),
+    status: hardenUntrustedField(row.status),
   };
 }
 
@@ -283,21 +299,22 @@ export function buildServer(
                 return result;
               },
             );
-            // Free text from the database is untrusted model input: frame it,
-            // strip invisible format controls from every string, and only then
-            // redact. `nextCursor` is base64url, so stripping is a no-op and it
-            // is never framed (it must round-trip byte-for-byte).
-            const framed: ListProjectsOutput = {
+            // Free text from the database is untrusted model input: strip ->
+            // redact -> frame. `nextCursor` is base64url, so it is never
+            // framed and must round-trip byte-for-byte.
+            const structuredContent: ListProjectsOutput = {
               ...raw,
               projects: raw.projects.map((project) => ({
                 ...project,
-                name: frameUntrustedData(project.name),
-                status: frameUntrustedData(project.status),
+                name: hardenUntrustedField(project.name),
+                status: hardenUntrustedField(project.status),
               })),
+              // Base64url cursor: strip/redact only, never framed.
+              nextCursor:
+                raw.nextCursor === undefined
+                  ? undefined
+                  : redactText(stripDangerousFormatCharacters(raw.nextCursor)),
             };
-            const structuredContent = redactStructured(
-              sanitizeStructured(framed),
-            );
             outcome = "ok";
             return {
               content: [
