@@ -17,6 +17,7 @@ import {
 import { MCP_APPROVE_SCOPE } from "../auth/scopes.js";
 import { sendInsufficientScope } from "../auth/scope-gate.js";
 import { withTenantTransaction } from "../db/pool.js";
+import { restErrorHandler } from "../http/rest-errors.js";
 import { newCorrelationId } from "../observability/correlation.js";
 import { redactStructured, redactText } from "../redact/redact.js";
 import {
@@ -230,6 +231,9 @@ export function createApprovalRouter(options: ApprovalRouterOptions): Router {
       });
     }
   });
+
+  // Keep REST error answers out of the app-wide JSON-RPC envelope.
+  router.use(restErrorHandler);
 
   return router;
 }

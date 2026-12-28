@@ -116,7 +116,9 @@ export function rateLimitKey({
   userId,
   tier,
 }: RateLimitKeyParts): string {
-  return `rl:${tenantId}:${userId}:${tier}`;
+  // Escape each component so a `:` or `%` inside a tenant or user id cannot
+  // forge another principal's key. Ordinary ids are unchanged.
+  return `rl:${encodeURIComponent(tenantId)}:${encodeURIComponent(userId)}:${tier}`;
 }
 
 export type TokenBucketRateLimiterOptions = {

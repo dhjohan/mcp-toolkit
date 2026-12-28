@@ -34,6 +34,7 @@ const TRACKING_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
 export async function runMigrations(pool: Pool): Promise<string[]> {
   const client = await pool.connect();
   const applied: string[] = [];
+  let releaseError: Error | undefined;
   try {
     await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
     try {
@@ -72,17 +73,59 @@ export async function runMigrations(pool: Pool): Promise<string[]> {
           await client.query("COMMIT");
           applied.push(version);
         } catch (error) {
-          await client.query("ROLLBACK").catch(() => undefined);
+          // A failed rollback means the socket is likely dead: track it so
+          // the pool discards the client instead of returning it.
+          try {
+            await client.query("ROLLBACK");
+          } catch (rollbackError) {
+            releaseError =
+              rollbackError instanceof Error
+                ? rollbackError
+                : new Error("rollback failed");
+          }
           throw error;
         }
       }
     } finally {
-      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]);
+      await client
+        .query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY])
+        .catch((unlockError: unknown) => {
+          // Best-effort unlock; an unlock failure still marks the connection
+          // as unsafe to reuse and must not mask the original error.
+          releaseError =
+            unlockError instanceof Error
+              ? unlockError
+              : new Error("advisory unlock failed");
+        });
     }
+  } catch (error) {
+    // A connection loss before the rollback/unlock path (for example while
+    // taking the advisory lock) also requires discarding the client.
+    if (releaseError === undefined && isConnectionLoss(error)) {
+      releaseError =
+        error instanceof Error ? error : new Error("connection lost");
+    }
+    throw error;
   } finally {
-    client.release();
+    client.release(releaseError);
   }
   return applied;
+}
+
+/** True when a pg failure indicates the underlying connection is gone. */
+function isConnectionLoss(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  if (
+    typeof code === "string" &&
+    (code.startsWith("08") ||
+      ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT"].includes(code))
+  ) {
+    return true;
+  }
+  return /connection (terminated|ended|closed|lost)/iu.test(error.message);
 }
 
 async function main(): Promise<void> {
