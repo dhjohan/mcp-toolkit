@@ -216,7 +216,8 @@ dispatch.
    - the target row is re-read under lock and compared with the approved preview; any drift marks the proposal `STALE` and aborts with no side effects;
    - the change is applied, an execution receipt (unique per proposal) is written, and the proposal becomes `EXECUTED` — all in the same transaction;
    - a concurrent duplicate waits on the proposal lock, sees `EXECUTED`, and is refused (single use);
-   - an expired proposal is marked `EXPIRED` and the call starts a fresh proposal round instead of hard-erroring.
+   - an expired proposal is marked `EXPIRED` and the call starts a fresh proposal round instead of hard-erroring;
+   - a tool name or argument hash that no longer matches the approved proposal is refused without changing state (`ARGS_MISMATCH`; the proposal stays `APPROVED` and no terminal ledger row is written).
 
 A `requestState` that is tampered with, expired, or bound to another principal is refused at the protocol seam (`-32602`). The retry result carries `status` (`EXECUTED`, `STALE`, `PENDING`, …), a `message`, and, when applied, the resulting `project` row (framed as untrusted data).
 
@@ -226,16 +227,19 @@ A `requestState` that is tampered with, expired, or bound to another principal i
 
 - `GET` returns the proposal summary (status, requester, expiry, hash, framed before/after previews). Another tenant's proposal answers `404`.
 - `POST` with `{"decision":"approve"|"reject"}` records the decision.
+- A malformed `:proposalId` (not a UUID) answers `400 {"error":"invalid_request"}` before any lookup.
 
-| Case                                               | HTTP |
-| -------------------------------------------------- | ---- |
-| Decision recorded                                  | 200  |
-| Unknown proposal, or one from another tenant       | 404  |
-| Approver is the requester (separation of duties)   | 403  |
-| Proposal is not pending (already decided)          | 409  |
-| Proposal expired (it is marked `EXPIRED`)          | 410  |
-| Browser `Origin` header does not match this server | 403  |
-| Malformed body                                     | 400  |
+| Case                                                                   | HTTP |
+| ---------------------------------------------------------------------- | ---- |
+| Decision recorded                                                      | 200  |
+| Unknown proposal, or one from another tenant                           | 404  |
+| Approver is the requester (separation of duties)                       | 403  |
+| Proposal is not pending (already decided)                              | 409  |
+| Proposal expired (it is marked `EXPIRED`)                              | 410  |
+| Browser `Origin` header present and not the configured approval origin | 403  |
+| Malformed proposal id or body                                          | 400  |
+
+The configured approval origin is the origin of `APPROVAL_BASE_URL` when set, otherwise the origin of `MCP_RESOURCE_URL`. Approval URLs are built by joining the proposal id onto `APPROVAL_BASE_URL` (which is normalized to end with a trailing slash; a query or fragment is rejected at configuration time).
 
 Approval URLs carry no credentials. The endpoint has no cookies or ambient credentials (bearer tokens only), so classic CSRF does not apply; the `Origin` check is defense in depth (the Step 7 console holds its bearer token in `sessionStorage` and sends it the same way, so this check stays).
 
@@ -252,9 +256,11 @@ What is recorded, each in the same transaction as the state it describes where o
 | Approval decision recorded                                 | `approval_decision`     | `approved`, `rejected`, or `proposal_expired` |
 | Self-approval refused (own transaction)                    | `approval_decision`     | `denied_separation_of_duties`                 |
 | Approved proposal executed                                 | `update_project_status` | `allowed`                                     |
-| Execution aborted (drift/argument swap)                    | `update_project_status` | `stale_preview`                               |
+| Execution aborted (target drift)                           | `update_project_status` | `stale_preview`                               |
 | Proposal expired at decision/execution                     | (as above)              | `proposal_expired`                            |
 | Rate-limit denial (own transaction)                        | `rate_limit`            | `rate_limited`                                |
+
+An argument or tool-name mismatch (`ARGS_MISMATCH`) is refused without changing the proposal's state and writes no ledger row.
 
 Every row stores the verified principal's tenant, user, and client id, the **redacted** arguments with a replacement count, and hashes: `row_hash` covers the RFC 8785 canonical serialization of the row's fields, and `prev_hash` links it to its predecessor (genesis: 64 zeros). `prev_hash` is `UNIQUE`, so a fork is a constraint violation; appends are serialized by a transaction-scoped advisory lock. The table is append-only at three levels (no UPDATE/DELETE/TRUNCATE grants, row triggers, a TRUNCATE statement trigger).
 
@@ -264,15 +270,15 @@ Chain semantics: verification walks existing rows in `seq_id` order; gaps in `se
 
 Mounted at `/api/audit` only when `DATABASE_URL` is set (otherwise every path answers the framework `404`), behind the same bearer wall as `/mcp`. Every route requires `mcp:audit`: a missing token is `401`, and a valid token without the scope gets the RFC 6750 §3.1 `403 insufficient_scope` challenge (OAuth error JSON body plus `WWW-Authenticate` advertising `scope="mcp:audit"`).
 
-| Route         | Behavior                                                                                                                                                                                                                                         |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /verify` | Walks the whole chain in `seq_id` order, recomputes every `row_hash`, and checks every `prev_hash` link (genesis for the first row). Returns `{ valid, totalVerified, brokenAtSeqId }`. Scans the full table (documented cost); mutates nothing. |
-| `GET /head`   | Returns the current chain tip `{ seqId, rowHash }` (both `null` when the ledger is empty) so an off-system witness can detect tail truncation — the one break the table alone cannot reveal.                                                     |
-| `GET /events` | Lists the caller's own events. Parameters: `tool` (exact name), `from`/`to` (inclusive `seq_id` bounds), `limit` (1–200, default 50). Returns `{ events, hasMore }` in `seq_id` order. Anything else — including `tenant` — is a `400`.          |
+| Route         | Behavior                                                                                                                                                                                                                                                                          |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /verify` | Walks the whole chain in `seq_id` order, recomputes every `row_hash`, and checks every `prev_hash` link (genesis for the first row). Returns `{ valid, totalVerified, brokenAtSeqId }`. Scans the full table (documented cost); mutates nothing.                                  |
+| `GET /head`   | Returns the current chain tip `{ seqId, rowHash }` (both `null` when the ledger is empty) so an off-system witness can detect tail truncation — the one break the table alone cannot reveal.                                                                                      |
+| `GET /events` | Lists the caller's own events. Parameters: `tool` (exact name), `from`/`to` (inclusive `seq_id` bounds, positive safe integers with `from <= to`), `limit` (1–200, default 50). Returns `{ events, hasMore }` in `seq_id` order. Anything else — including `tenant` — is a `400`. |
 
 Tenant scoping is mandatory: event queries are pinned to the verified principal's tenant server-side, the `tenant` parameter is rejected (strict query schema), and cross-tenant audit reads are not offered. `/verify` and `/head` are chain-wide by design (the chain is global) and disclose no row content — only the integrity verdict and the tip hash.
 
-`brokenAtSeqId` is the first row that failed either check (recomputed hash mismatch, or a predecessor link that does not match genesis / the previous row's hash); it is `null` for an intact chain. `totalVerified` counts every row examined.
+`brokenAtSeqId` is the first row that failed either check (recomputed hash mismatch, or a predecessor link that does not match genesis / the previous row's hash); it is `null` for an intact chain. `totalVerified` counts rows that verified cleanly before the first failure (every row when the chain is intact).
 
 ### Console
 

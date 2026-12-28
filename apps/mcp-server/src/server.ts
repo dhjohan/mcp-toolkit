@@ -446,6 +446,10 @@ export function buildServer(
                     structuredContent,
                   };
                 }
+                case "ARGS_MISMATCH":
+                  // Arguments changed since approval: the proposal stays
+                  // APPROVED and the request is refused — never marked stale.
+                  throw new Error("Approval state does not match this request");
                 case "NOT_FOUND":
                   throw new Error("Proposal not found");
                 case "EXPIRED":
@@ -502,7 +506,20 @@ export function buildServer(
               },
             );
 
-            const approvalUrl = `${deps.approvalBaseUrl ?? ""}${proposal.id}`;
+            // Base must end with a slash: `new URL(id, base)` drops the final
+            // path segment of a base without one. Configuration rejects bases
+            // with a query or fragment (they cannot address /approve/<id>).
+            const baseWithSlash = deps.approvalBaseUrl
+              ? deps.approvalBaseUrl.endsWith("/")
+                ? deps.approvalBaseUrl
+                : `${deps.approvalBaseUrl}/`
+              : undefined;
+            const approvalUrl = baseWithSlash
+              ? new URL(
+                  encodeURIComponent(proposal.id),
+                  baseWithSlash,
+                ).toString()
+              : proposal.id;
 
             // Modern clients get the MRTR round: an embedded URL elicitation
             // plus HMAC-protected state. The approval itself happens

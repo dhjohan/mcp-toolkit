@@ -34,6 +34,7 @@ export type ExecuteProposalResult =
       proposalId: string;
       project: ProjectPreviewRow | null;
     }
+  | { status: "ARGS_MISMATCH"; proposalId: string }
   | { status: "STALE"; proposalId: string; reason: string }
   | { status: "CONFLICT"; proposalId: string; currentStatus: ProposalStatus }
   | { status: "EXPIRED"; proposalId: string }
@@ -145,12 +146,11 @@ export async function executeProjectStatusChange(
       proposal.tool_name !== "update_project_status" ||
       proposal.canonical_args_hash !== input.canonicalArgsHash
     ) {
-      await markTerminal("STALE", "stale_preview");
-      return {
-        status: "STALE",
-        proposalId: input.proposalId,
-        reason: "arguments changed since approval",
-      };
+      // An argument bait-and-switch between approval and execution. This is a
+      // rejection, not a terminal abort: the proposal stays APPROVED (its
+      // hash-binding is what makes it safe to retry after an honest client
+      // bug, and the terminal STALE state would destroy that evidence).
+      return { status: "ARGS_MISMATCH", proposalId: input.proposalId };
     }
 
     // TOCTOU close: the row the approver saw must still be the row we are

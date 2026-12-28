@@ -48,9 +48,14 @@ const eventsQuerySchema = z
     /** Exact tool name filter. */
     tool: z.string().min(1).max(200).optional(),
     /** Inclusive lower bound on `seq_id`. */
-    from: z.coerce.number().int().min(1).optional(),
+    from: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .optional(),
     /** Inclusive upper bound on `seq_id`. */
-    to: z.coerce.number().int().min(1).optional(),
+    to: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     /** Page size, 1..200. */
     limit: z.coerce
       .number()
@@ -61,7 +66,14 @@ const eventsQuerySchema = z
   })
   // Strict on purpose: an unexpected `tenant` parameter (or anything else)
   // is a 400, making "tenant is always the principal's" explicit on the wire.
-  .strict();
+  .strict()
+  .refine(
+    (query) =>
+      query.from === undefined ||
+      query.to === undefined ||
+      query.from <= query.to,
+    { message: "from must be less than or equal to to" },
+  );
 
 function principalOf(request: Request): AuthInfo | undefined {
   return (request as Request & { auth?: AuthInfo }).auth;

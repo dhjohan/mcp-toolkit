@@ -217,6 +217,77 @@ describeWithDocker("PostgreSQL integration", () => {
     }
   });
 
+  it("answers malformed list_projects cursors in-band without leaking internals", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    try {
+      const token = await issuer.sign({ tenant_id: postgres.tenantA });
+      const base64Of = (value: unknown) =>
+        Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+      const cases = [
+        // Not base64url at all.
+        "not-base64!",
+        // Valid base64url, but not JSON.
+        Buffer.from("not json at all", "utf8").toString("base64url"),
+        // Valid JSON / UUID-shaped payload with a non-UUID id.
+        base64Of({
+          createdAt: "2026-12-22 02:53:00.123456+00",
+          id: "not-a-uuid",
+        }),
+        // Valid JSON, UUID id, but an unparseable timestamp.
+        base64Of({
+          createdAt: "not a timestamp",
+          id: "11111111-1111-4111-8111-111111111111",
+        }),
+        // V8's Date.parse normalizes these instead of rejecting them, but
+        // PostgreSQL's timestamptz cast refuses them: the guard must catch
+        // them before the query so no database data error leaks out.
+        base64Of({
+          createdAt: "2026-02-30 00:00:00+00",
+          id: "11111111-1111-4111-8111-111111111111",
+        }),
+        base64Of({
+          createdAt: "2026-02-29 00:00:00+00",
+          id: "11111111-1111-4111-8111-111111111111",
+        }),
+        base64Of({
+          createdAt: "2026-04-31 00:00:00+00",
+          id: "11111111-1111-4111-8111-111111111111",
+        }),
+        base64Of({
+          createdAt: "2026-12-22 02:53:00+24",
+          id: "11111111-1111-4111-8111-111111111111",
+        }),
+        // Missing the timezone offset that created_at::text always emits.
+        base64Of({
+          createdAt: "2026-12-22 02:53:00",
+          id: "11111111-1111-4111-8111-111111111111",
+        }),
+      ];
+      for (const cursor of cases) {
+        const result = await postModernMcp<{
+          isError?: boolean;
+          content?: Array<{ type: string; text?: string }>;
+        }>(
+          server.baseUrl,
+          "tools/call",
+          { name: "list_projects", arguments: { limit: 5, cursor } },
+          { token },
+        );
+
+        expect(result.body.result?.isError).toBe(true);
+        const text = result.body.result?.content?.[0]?.text ?? "";
+        expect(text).toContain("Invalid cursor");
+        // The error text deliberately carries no internals.
+        expect(text).not.toMatch(/SyntaxError|ZodError|22007/i);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("scopes list_projects to the authenticated tenant end to end", async () => {
     const server = await startTestServer({
       auth: testAuthConfig(issuer),

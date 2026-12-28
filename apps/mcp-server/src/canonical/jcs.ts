@@ -102,7 +102,13 @@ function serialize(value: unknown, path: Set<object>): string {
   path.add(object);
   try {
     if (Array.isArray(object)) {
-      return `[${object.map((item) => serialize(item, path)).join(",")}]`;
+      // An index loop (not map) so a sparse array hole hits the explicit
+      // undefined path instead of being silently skipped.
+      const serialized: string[] = [];
+      for (let index = 0; index < object.length; index += 1) {
+        serialized.push(serialize(object[index], path));
+      }
+      return `[${serialized.join(",")}]`;
     }
 
     const prototype = Object.getPrototypeOf(object);

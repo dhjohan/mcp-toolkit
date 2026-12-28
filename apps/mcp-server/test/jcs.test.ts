@@ -90,6 +90,14 @@ describe("canonicalize", () => {
     );
   });
 
+  it("rejects a sparse array instead of silently dropping holes", () => {
+    // Holes are not indexable values, so a sparse array has no canonical form.
+    const sparse = new Array<number>(3);
+    sparse[0] = 1;
+    sparse[2] = 3;
+    expect(() => canonicalize(sparse)).toThrow(CanonicalizationError);
+  });
+
   it.each([
     ["NaN", Number.NaN],
     ["Infinity", Number.POSITIVE_INFINITY],

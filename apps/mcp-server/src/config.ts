@@ -14,6 +14,16 @@ const httpUrl = (name: string) =>
 
 const stripTrailingSlash = (value: string) => value.replace(/\/+$/, "");
 
+const ensureTrailingSlash = (value: string) => {
+  const url = new URL(value);
+  if (!url.pathname.endsWith("/")) {
+    url.pathname = `${url.pathname}/`;
+  }
+  return url.toString();
+};
+
+const hasNoQueryOrFragment = (value: string) => !/[?#]/.test(value);
+
 const configSchema = z.object({
   MCP_RESPONSE_MODE: z.enum(["json", "sse"]).default("json"),
   PORT: z
@@ -78,7 +88,17 @@ const configSchema = z.object({
     .regex(/^[1-9]\d*$/, "APPROVAL_TTL_SECONDS must be a positive integer")
     .transform(Number)
     .optional(),
-  APPROVAL_BASE_URL: httpUrl("APPROVAL_BASE_URL").optional(),
+  // The approval endpoint is addressed by URL path segments (/approve/<id>),
+  // so the base must end with a slash: `new URL(id, base)` drops the final
+  // path segment of a base without one. A query or fragment has no meaning in
+  // that path join and is rejected outright.
+  APPROVAL_BASE_URL: httpUrl("APPROVAL_BASE_URL")
+    .refine(
+      hasNoQueryOrFragment,
+      "APPROVAL_BASE_URL must not include a query or fragment",
+    )
+    .transform(ensureTrailingSlash)
+    .optional(),
 });
 
 export type AuthConfig = {
@@ -112,7 +132,10 @@ export type ApprovalConfig = {
   hmacSecret: string;
   /** How long a minted `requestState` stays valid, in seconds. */
   ttlSeconds: number;
-  /** Public base URL of the approval endpoint, if not derived from the resource URL. */
+  /**
+   * Public base URL of the approval endpoint, if not derived from the
+   * resource URL. Always ends with a trailing slash.
+   */
   baseUrl?: string;
 };
 

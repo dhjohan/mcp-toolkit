@@ -7,10 +7,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   AUDIT_GENESIS_HASH,
   appendAuditEvent,
+  auditEventFieldsFromRow,
   computeAuditRowHash,
   type AppendAuditEventInput,
   type AuditRowFields,
 } from "../src/audit/ledger.js";
+import { verifyChainRows } from "../src/audit/verify.js";
 import { canonicalize, CanonicalizationError } from "../src/canonical/jcs.js";
 import { createPool, withTenantTransaction } from "../src/db/pool.js";
 import {
@@ -96,6 +98,75 @@ describe("audit row hashing", () => {
   it("rejects arguments with no canonical form (fail closed)", () => {
     const broken = { ...fields, sanitizedArgs: { note: undefined } };
     expect(() => computeAuditRowHash(broken)).toThrow(CanonicalizationError);
+  });
+});
+
+describe("chain verification", () => {
+  function makeRow(
+    seqId: number,
+    prevHash: string,
+    overrides: Partial<AuditEventRow> = {},
+  ): AuditEventRow {
+    const draft: AuditEventRow = {
+      seq_id: String(seqId),
+      event_id: `11111111-1111-4111-8111-${String(seqId).padStart(12, "0")}`,
+      occurred_at_us: "1766000000000000",
+      tenant_id: "tenant-a",
+      actor_user_id: "user-1",
+      client_id: "client-a",
+      tool_name: "list_projects",
+      sanitized_args: { limit: 10 },
+      policy_decision: "allowed",
+      redacted_count: 0,
+      proposal_id: null,
+      approver_id: null,
+      latency_ms: null,
+      prev_hash: prevHash,
+      row_hash: "",
+      ...overrides,
+    };
+    return {
+      ...draft,
+      row_hash: computeAuditRowHash(auditEventFieldsFromRow(draft)),
+    };
+  }
+
+  it("stops counting at the first failed row", () => {
+    const first = makeRow(1, AUDIT_GENESIS_HASH);
+    const second = makeRow(2, first.row_hash);
+    const third = makeRow(3, second.row_hash);
+
+    expect(verifyChainRows([first, second, third])).toEqual({
+      valid: true,
+      totalVerified: 3,
+      brokenAtSeqId: null,
+    });
+
+    // Content tamper at the middle row: only the verified prefix counts.
+    expect(
+      verifyChainRows([
+        first,
+        { ...second, sanitized_args: { tampered: true } },
+        third,
+      ]),
+    ).toEqual({ valid: false, totalVerified: 1, brokenAtSeqId: 2 });
+
+    // Broken predecessor link: same counting semantics.
+    expect(
+      verifyChainRows([first, { ...second, prev_hash: "f".repeat(64) }, third]),
+    ).toEqual({ valid: false, totalVerified: 1, brokenAtSeqId: 2 });
+  });
+
+  it("reports a canonicalization failure as a broken row instead of throwing", () => {
+    const first = makeRow(1, AUDIT_GENESIS_HASH);
+    const second = makeRow(2, first.row_hash);
+
+    expect(
+      verifyChainRows([
+        first,
+        { ...second, sanitized_args: { note: undefined } },
+      ]),
+    ).toEqual({ valid: false, totalVerified: 1, brokenAtSeqId: 2 });
   });
 });
 

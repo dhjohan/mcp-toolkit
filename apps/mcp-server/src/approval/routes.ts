@@ -95,11 +95,12 @@ export function createApprovalRouter(options: ApprovalRouterOptions): Router {
       return;
     }
 
-    const proposalId = request.params.proposalId;
-    if (typeof proposalId !== "string") {
+    const parsedId = z.string().uuid().safeParse(request.params.proposalId);
+    if (!parsedId.success) {
       response.status(400).json({ error: "invalid_request" });
       return;
     }
+    const proposalId = parsedId.data;
 
     const summary = await getProposalSummary(
       options.pool,
@@ -151,11 +152,12 @@ export function createApprovalRouter(options: ApprovalRouterOptions): Router {
       return;
     }
 
-    const proposalId = request.params.proposalId;
-    if (typeof proposalId !== "string") {
+    const parsedId = z.string().uuid().safeParse(request.params.proposalId);
+    if (!parsedId.success) {
       response.status(400).json({ error: "invalid_request" });
       return;
     }
+    const proposalId = parsedId.data;
 
     const parsed = decideBodySchema.safeParse(request.body);
     if (!parsed.success) {

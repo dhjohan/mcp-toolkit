@@ -22,6 +22,11 @@ export async function startTestServer(config: {
   databaseUrl?: string;
   auditSink?: AuditSink;
   rateLimiter?: RateLimiter;
+  /**
+   * Public approval base URL. Passed through to the app so tests can exercise
+   * a deployment where this differs from the resource URL.
+   */
+  approvalBaseUrl?: string;
 }): Promise<TestServer> {
   const { app, close } = createApp(
     {
@@ -35,6 +40,7 @@ export async function startTestServer(config: {
       approval: {
         hmacSecret: "test-approval-hmac-secret-0123456789abcdef",
         ttlSeconds: 300,
+        baseUrl: config.approvalBaseUrl,
       },
     },
     { auditSink: config.auditSink, rateLimiter: config.rateLimiter },
