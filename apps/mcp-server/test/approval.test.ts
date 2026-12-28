@@ -99,8 +99,8 @@ describeWithDocker("approval endpoint", () => {
             affected_rows, nonce, expires_at)
          VALUES (gen_random_uuid(), $1, 'requester-1', 'client-a',
                  'update_project_status', $2, '{}'::jsonb,
-                 '{"id":"x","name":"Atlas","status":"active"}'::jsonb,
-                 '{"id":"x","name":"Atlas","status":"archived"}'::jsonb,
+                 '{"id":"x","name":"Atlas","status":"active","rowVersion":1}'::jsonb,
+                 '{"id":"x","name":"Atlas","status":"archived","rowVersion":2}'::jsonb,
                  1, $3, now() + interval '5 minutes')
          RETURNING id`,
         [
@@ -702,6 +702,374 @@ describeWithDocker("approval endpoint", () => {
         "proposal_created",
         "approved",
       ]);
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("aborts with STALE when a row cycles back to its approved shape (ABA)", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      // A dedicated row keeps this test independent of others that mutate the
+      // seeded projects.
+      const created = await admin.query<{ id: string }>(
+        `INSERT INTO projects (tenant_id, name, status)
+         VALUES ($1, 'Aba Demo', 'active') RETURNING id`,
+        [postgres.tenantA],
+      );
+      const abaProjectId = created.rows[0]?.id;
+      if (!abaProjectId) {
+        throw new Error("Aba Demo project insert returned no id");
+      }
+
+      const { requestState, proposalId, requesterToken, args } =
+        await proposeAndApprove(server, {
+          projectName: "Aba Demo",
+          status: "archived",
+        });
+
+      // Drift the row and then restore it: name and status end up identical
+      // to the approved preview, but the version moved twice — the preview
+      // still carries version 1. A name/status-only comparison would let
+      // this through; the version check must not.
+      await admin.query("UPDATE projects SET status = 'paused' WHERE id = $1", [
+        abaProjectId,
+      ]);
+      await admin.query("UPDATE projects SET status = 'active' WHERE id = $1", [
+        abaProjectId,
+      ]);
+
+      const retried = await retryCall(
+        server,
+        requesterToken,
+        args,
+        requestState,
+      );
+      expect(retried.body.result?.isError).toBeFalsy();
+      expect(retried.body.result?.structuredContent?.status).toBe("STALE");
+      expect(retried.body.result?.structuredContent?.project).toBeUndefined();
+
+      // Nothing was applied, no receipt exists, and the proposal is terminal.
+      const project = await admin.query<{
+        status: string;
+        row_version: string;
+      }>("SELECT status, row_version FROM projects WHERE id = $1", [
+        abaProjectId,
+      ]);
+      expect(project.rows[0]?.status).toBe("active");
+      // Two drift updates on top of the seed version: 1 -> 2 -> 3.
+      expect(Number(project.rows[0]?.row_version)).toBe(3);
+      const receipts = await admin.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM execution_receipts WHERE proposal_id = $1",
+        [proposalId],
+      );
+      expect(receipts.rows[0]?.count).toBe(0);
+      const proposal = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [proposalId],
+      );
+      expect(proposal.rows[0]?.status).toBe("STALE");
+
+      // The abort is audited in the same transaction that marked it terminal.
+      expect(await ledgerDecisions(admin, proposalId)).toEqual([
+        "proposal_created",
+        "approved",
+        "stale_preview",
+      ]);
+
+      await admin.query("DELETE FROM projects WHERE id = $1", [abaProjectId]);
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("answers 410 EXPIRED for an expired proposal and records it on the chain", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      // A PENDING proposal whose lifetime has already elapsed. The explicit
+      // `created_at` keeps the `expires_at > created_at` invariant intact
+      // while the row is already expired.
+      const inserted = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, nonce, created_at, expires_at)
+         VALUES (gen_random_uuid(), $1, 'requester-1', 'client-a',
+                 'update_project_status', $2, '{}'::jsonb, $3,
+                 now() - interval '10 minutes', now() - interval '1 minute')
+         RETURNING id`,
+        [
+          postgres.tenantA,
+          "b".repeat(64),
+          `nonce-${Math.random().toString(16).slice(2)}`,
+        ],
+      );
+      const proposalId = inserted.rows[0]?.id;
+      if (!proposalId) {
+        throw new Error("Expired proposal insert returned no id");
+      }
+
+      const decided = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await approverToken()}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "approve" }),
+      });
+      expect(decided.status).toBe(410);
+      expect(await decided.json()).toEqual({ status: "EXPIRED" });
+
+      // The decision was refused, but the expiry is recorded: the proposal is
+      // terminal and the chain carries it.
+      const proposal = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [proposalId],
+      );
+      expect(proposal.rows[0]?.status).toBe("EXPIRED");
+      expect(await ledgerDecisions(admin, proposalId)).toEqual([
+        "proposal_expired",
+      ]);
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("records a rejection, refuses re-deciding, and mutates nothing", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const created = await admin.query<{ id: string }>(
+        `INSERT INTO projects (tenant_id, name, status)
+         VALUES ($1, 'Reject Demo', 'active') RETURNING id`,
+        [postgres.tenantA],
+      );
+      const projectId = created.rows[0]?.id;
+      if (!projectId) {
+        throw new Error("Reject Demo project insert returned no id");
+      }
+
+      const requesterToken = await issuer.sign({
+        tenant_id: postgres.tenantA,
+        sub: "requester-1",
+        scope: "mcp:read mcp:write",
+      });
+      const args = { projectId, status: "archived" };
+      const first = await postModernMcp<{ requestState?: string }>(
+        server.baseUrl,
+        "tools/call",
+        { name: "update_project_status", arguments: args },
+        {
+          token: requesterToken,
+          clientCapabilities: { elicitation: { url: {} } },
+        },
+      );
+      const requestState = first.body.result?.requestState ?? "";
+      expect(requestState).not.toBe("");
+
+      const latest = await admin.query<{ id: string }>(
+        `SELECT id FROM proposals
+          WHERE tenant_id = $1 AND tool_name = 'update_project_status'
+          ORDER BY created_at DESC LIMIT 1`,
+        [postgres.tenantA],
+      );
+      const proposalId = latest.rows[0]?.id;
+      if (!proposalId) {
+        throw new Error("No proposal was created");
+      }
+
+      const rejected = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await approverToken()}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "reject" }),
+      });
+      expect(rejected.status).toBe(200);
+      expect(await rejected.json()).toEqual({
+        status: "REJECTED",
+        proposalId,
+      });
+
+      // A second decision is a conflict: the proposal is no longer pending.
+      const again = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await approverToken()}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "approve" }),
+      });
+      expect(again.status).toBe(409);
+
+      // The MRTR retry reports the rejection and never carries a project.
+      const retried = await retryCall(
+        server,
+        requesterToken,
+        args,
+        requestState,
+      );
+      expect(retried.body.result?.isError).toBeFalsy();
+      expect(retried.body.result?.structuredContent?.status).toBe("REJECTED");
+      expect(retried.body.result?.structuredContent?.message).toBe(
+        "Proposal rejected.",
+      );
+      expect(retried.body.result?.structuredContent?.project).toBeUndefined();
+
+      // No mutation, no receipt: the rejection is terminal for the proposal.
+      const project = await admin.query<{ status: string }>(
+        "SELECT status FROM projects WHERE id = $1",
+        [projectId],
+      );
+      expect(project.rows[0]?.status).toBe("active");
+      const receipts = await admin.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM execution_receipts WHERE proposal_id = $1",
+        [proposalId],
+      );
+      expect(receipts.rows[0]?.count).toBe(0);
+      expect(await ledgerDecisions(admin, proposalId)).toEqual([
+        "proposal_created",
+        "rejected",
+      ]);
+
+      await admin.query("DELETE FROM projects WHERE id = $1", [projectId]);
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("starts a fresh proposal round when the MRTR retry finds an expired proposal", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const created = await admin.query<{ id: string }>(
+        `INSERT INTO projects (tenant_id, name, status)
+         VALUES ($1, 'Expiry Demo', 'active') RETURNING id`,
+        [postgres.tenantA],
+      );
+      const projectId = created.rows[0]?.id;
+      if (!projectId) {
+        throw new Error("Expiry Demo project insert returned no id");
+      }
+
+      const requesterToken = await issuer.sign({
+        tenant_id: postgres.tenantA,
+        sub: "requester-1",
+        scope: "mcp:read mcp:write",
+      });
+      const args = { projectId, status: "archived" };
+      const first = await postModernMcp<{ requestState?: string }>(
+        server.baseUrl,
+        "tools/call",
+        { name: "update_project_status", arguments: args },
+        {
+          token: requesterToken,
+          clientCapabilities: { elicitation: { url: {} } },
+        },
+      );
+      const requestState = first.body.result?.requestState ?? "";
+      expect(requestState).not.toBe("");
+
+      const latest = await admin.query<{ id: string }>(
+        `SELECT id FROM proposals
+          WHERE tenant_id = $1 AND tool_name = 'update_project_status'
+          ORDER BY created_at DESC LIMIT 1`,
+        [postgres.tenantA],
+      );
+      const oldProposalId = latest.rows[0]?.id;
+      if (!oldProposalId) {
+        throw new Error("No proposal was created");
+      }
+
+      // Shrink the lifetime so the proposal expires. The `expires_at >
+      // created_at` CHECK forbids a past expiry on its own, so anchor the
+      // new expiry to `created_at` plus one millisecond: the proposal was
+      // created seconds ago, so it is already expired. Expiry is operational
+      // metadata, not a definition field, and `created_at` stays untouched.
+      await admin.query(
+        `UPDATE proposals
+            SET expires_at = created_at + interval '1 millisecond'
+          WHERE id = $1`,
+        [oldProposalId],
+      );
+
+      // The retry marks the old proposal EXPIRED (audited in the same
+      // transaction) and then starts a fresh proposal round instead of
+      // hard-erroring.
+      const retried = await postModernMcp<{
+        resultType?: string;
+        requestState?: string;
+      }>(
+        server.baseUrl,
+        "tools/call",
+        {
+          name: "update_project_status",
+          arguments: args,
+          requestState,
+          inputResponses: { approve: { action: "accept" } },
+        },
+        {
+          token: requesterToken,
+          clientCapabilities: { elicitation: { url: {} } },
+        },
+      );
+      expect(retried.body.result?.resultType).toBe("input_required");
+      const newRequestState = retried.body.result?.requestState;
+      expect(newRequestState).toBeTypeOf("string");
+      expect(newRequestState).not.toBe(requestState);
+
+      // The old proposal is terminal and its expiry is on the chain.
+      const old = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [oldProposalId],
+      );
+      expect(old.rows[0]?.status).toBe("EXPIRED");
+      expect(await ledgerDecisions(admin, oldProposalId)).toEqual([
+        "proposal_created",
+        "proposal_expired",
+      ]);
+
+      // A brand-new PENDING proposal round exists for the same change.
+      const newest = await admin.query<{ id: string; status: string }>(
+        `SELECT id, status FROM proposals
+          WHERE tenant_id = $1 AND tool_name = 'update_project_status'
+          ORDER BY created_at DESC LIMIT 1`,
+        [postgres.tenantA],
+      );
+      const newProposalId = newest.rows[0]?.id;
+      expect(newProposalId).toBeDefined();
+      expect(newProposalId).not.toBe(oldProposalId);
+      expect(newest.rows[0]?.status).toBe("PENDING");
+      expect(await ledgerDecisions(admin, newProposalId ?? "")).toEqual([
+        "proposal_created",
+      ]);
+
+      // The project is still untouched: the fresh round is only a preview.
+      const project = await admin.query<{ status: string }>(
+        "SELECT status FROM projects WHERE id = $1",
+        [projectId],
+      );
+      expect(project.rows[0]?.status).toBe("active");
+
+      await admin.query("DELETE FROM projects WHERE id = $1", [projectId]);
     } finally {
       await admin.end();
       await server.close();

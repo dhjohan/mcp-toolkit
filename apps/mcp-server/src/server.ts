@@ -72,6 +72,9 @@ const projectPreviewSchema = z.object({
   id: z.string(),
   name: z.string(),
   status: z.string(),
+  // Monotonic row version: the TOCTOU re-check compares it, so a row edited
+  // back to its approved shape (ABA) still aborts as STALE.
+  rowVersion: z.number().int().min(1),
 });
 
 const proposalOutputSchema = z.object({

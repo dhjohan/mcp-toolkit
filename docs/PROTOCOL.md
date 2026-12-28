@@ -207,13 +207,13 @@ dispatch.
 
 `update_project_status` is registered only when `DATABASE_URL` is set and the caller holds `mcp:write`. It never mutates data directly:
 
-1. **Dry run:** the update runs inside a tenant-pinned transaction with `lock_timeout`/`statement_timeout` that is always rolled back. The preview carries the before/after rows and the affected count.
+1. **Dry run:** the update runs inside a tenant-pinned transaction with `lock_timeout`/`statement_timeout` that is always rolled back. The preview carries the before/after rows — each `{ id, name, status, rowVersion }`, where `rowVersion` is the project's monotonic row version — and the affected count.
 2. **Proposal:** after the rollback, a `PENDING` proposal is persisted with a UUIDv7 id, the canonical hash of `{tenantId, toolName, args}`, the preview, a one-time nonce, and a five-minute expiry.
 3. **Approval request:**
    - _Modern clients (2026-07-28):_ an MRTR `input_required` result carrying a URL-mode `inputRequests.approve` entry that points at the approval URL, plus an HMAC-SHA256 `requestState` bound to the authenticated tenant and user with a short TTL. No approval credential enters the model's context.
    - _Legacy clients:_ `{ status: "APPROVAL_REQUIRED", proposalId, expiresAt, approvalUrl, preview }`; free-text fields are framed as untrusted data.
 4. **Retry and execution:** retrying the same `tools/call` with the echoed `requestState` and `inputResponses` re-checks the hash against the current arguments, then executes an approved, unexpired proposal in one tenant transaction:
-   - the target row is re-read under lock and compared with the approved preview; any drift marks the proposal `STALE` and aborts with no side effects;
+   - the target row is re-read under lock and compared with the approved preview — id, name, status, and `rowVersion`; any drift marks the proposal `STALE` and aborts with no side effects. The version comparison closes the ABA gap: a row edited and then edited back to its approved shape still fails the check;
    - the change is applied, an execution receipt (unique per proposal) is written, and the proposal becomes `EXECUTED` — all in the same transaction;
    - a concurrent duplicate waits on the proposal lock, sees `EXECUTED`, and is refused (single use);
    - an expired proposal is marked `EXPIRED` and the call starts a fresh proposal round instead of hard-erroring.
