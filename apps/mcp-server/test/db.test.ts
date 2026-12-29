@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -6,6 +7,12 @@ import { createPool, withTenantTransaction } from "../src/db/pool.js";
 import { runMigrations } from "../src/db/migrate.js";
 import { dryRunInTenantTransaction } from "../src/db/dryrun.js";
 import { listProjects, updateProjectStatus } from "../src/db/projects.js";
+import {
+  DEMO_PROJECT_ATLAS,
+  DEMO_PROJECT_BEACON,
+  DEMO_PROJECT_CASCADE,
+  seedDemoData,
+} from "../src/db/seed.js";
 import {
   UNTRUSTED_DATA_CLOSE,
   UNTRUSTED_DATA_OPEN,
@@ -144,6 +151,24 @@ describeWithDocker("PostgreSQL integration", () => {
       expect(applied).toEqual([]);
     } finally {
       await pool.end();
+    }
+  });
+
+  it("seeds demo data idempotently", async () => {
+    // The fixture already seeded once; seed again twice and the canonical
+    // demo rows must still be exactly three. The count is scoped to the
+    // fixed demo ids so rows other tests add (and clean up) cannot skew it.
+    const admin = createPool(postgres.adminUrl);
+    try {
+      await seedDemoData(admin);
+      await seedDemoData(admin);
+      const result = await admin.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM projects WHERE id = ANY($1::uuid[])",
+        [[DEMO_PROJECT_ATLAS, DEMO_PROJECT_BEACON, DEMO_PROJECT_CASCADE]],
+      );
+      expect(result.rows[0]?.count).toBe(3);
+    } finally {
+      await admin.end();
     }
   });
 
@@ -439,6 +464,122 @@ describeWithDocker("PostgreSQL integration", () => {
     }
   });
 
+  it("refuses to change a proposal's definition fields", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const inserted = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, before_preview, nonce, expires_at)
+         VALUES (gen_random_uuid(), $1, 'user-a', 'client-a', 'demo_tool',
+                 $2, '{}'::jsonb,
+                 '{"id":"x","name":"Atlas","status":"active","rowVersion":1}'::jsonb,
+                 'nonce-immutable', now() + interval '5 minutes')
+         RETURNING id`,
+        [postgres.tenantA, "a".repeat(64)],
+      );
+      const id = inserted.rows[0]?.id;
+      if (!id) {
+        throw new Error("Proposal insert returned no id");
+      }
+
+      // What was approved can never be rewritten — not even by the owner.
+      await expect(
+        admin.query(
+          "UPDATE proposals SET canonical_args_hash = $2 WHERE id = $1",
+          [id, "b".repeat(64)],
+        ),
+      ).rejects.toThrow(/proposal definition fields are immutable/);
+      await expect(
+        admin.query(
+          "UPDATE proposals SET before_preview = '{}'::jsonb WHERE id = $1",
+          [id],
+        ),
+      ).rejects.toThrow(/proposal definition fields are immutable/);
+
+      // Lifecycle fields still move: the normal approval path is unaffected.
+      await expect(
+        admin.query(
+          `UPDATE proposals SET status = 'APPROVED', approved_by = 'approver-1',
+                  approved_at = now()
+            WHERE id = $1`,
+          [id],
+        ),
+      ).resolves.toBeDefined();
+    } finally {
+      await admin.end();
+    }
+  });
+
+  it("refuses to record the requester as approver", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const inserted = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, nonce, expires_at)
+         VALUES (gen_random_uuid(), $1, 'user-a', 'client-a', 'demo_tool',
+                 $2, '{}'::jsonb, 'nonce-sod', now() + interval '5 minutes')
+         RETURNING id`,
+        [postgres.tenantA, "a".repeat(64)],
+      );
+      const id = inserted.rows[0]?.id;
+      if (!id) {
+        throw new Error("Proposal insert returned no id");
+      }
+
+      // Separation of duties is a schema constraint, not just an app check:
+      // the violation names the constraint.
+      await expect(
+        admin.query(
+          "UPDATE proposals SET approved_by = 'user-a' WHERE id = $1",
+          [id],
+        ),
+      ).rejects.toThrow(/proposals_separation_of_duties/);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  it("refuses ledger events that attach a proposal to another tenant", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const proposal = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, nonce, expires_at)
+         VALUES (gen_random_uuid(), $1, 'user-a', 'client-a', 'demo_tool',
+                 $2, '{}'::jsonb, 'nonce-audit-fk', now() + interval '5 minutes')
+         RETURNING id`,
+        [postgres.tenantA, "a".repeat(64)],
+      );
+      const proposalId = proposal.rows[0]?.id;
+      if (!proposalId) {
+        throw new Error("Proposal insert returned no id");
+      }
+      // Random hashes keep the chain's UNIQUE(prev_hash) guard from masking
+      // the foreign-key violation under test. The failed insert burns a
+      // sequence value; chain gaps are allowed by design.
+      const randomHash = () => randomBytes(32).toString("hex");
+
+      // A tenant B event cannot reference a tenant A proposal: the composite
+      // FK binds the event's tenant to the proposal's own tenant.
+      await expect(
+        admin.query(
+          `INSERT INTO audit.audit_events
+             (event_id, occurred_at_us, tenant_id, actor_user_id, client_id,
+              tool_name, sanitized_args, policy_decision, proposal_id,
+              prev_hash, row_hash)
+           VALUES (gen_random_uuid(), 1, $1, 'admin', 'test-client', 'demo_tool',
+                   '{}'::jsonb, 'allowed', $2, $3, $4)`,
+          [postgres.tenantB, proposalId, randomHash(), randomHash()],
+        ),
+      ).rejects.toThrow(/audit_events_proposal_tenant_fk/);
+    } finally {
+      await admin.end();
+    }
+  });
+
   it("allows at most one tenant-matched receipt per proposal", async () => {
     const admin = createPool(postgres.adminUrl);
     const pool = createPool(postgres.appUrl);
@@ -615,6 +756,21 @@ describeWithDocker("PostgreSQL integration", () => {
       expect(proposal.rows[0]).toEqual({ status: "PENDING", ttl_ok: true });
     } finally {
       await server.close();
+      await admin.end();
+    }
+  });
+
+  it("refuses to TRUNCATE execution receipts", async () => {
+    // Row triggers never fire for TRUNCATE, so 0002's append-only guard is
+    // backed by a statement trigger too — for every role, owner included.
+    // This wipes every receipt row in the shared test database, so it runs
+    // last: no later test reads receipts.
+    const admin = createPool(postgres.adminUrl);
+    try {
+      await expect(admin.query("TRUNCATE execution_receipts")).rejects.toThrow(
+        /append-only/,
+      );
+    } finally {
       await admin.end();
     }
   });

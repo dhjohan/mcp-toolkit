@@ -29,7 +29,31 @@ export type ProjectPreviewRow = {
   id: string;
   name: string;
   status: string;
+  /**
+   * Monotonic row version (PG `row_version`, a bigint the driver returns as a
+   * string). The execution-time TOCTOU re-check compares it alongside name
+   * and status, so a row that changes and changes back (ABA) is still caught.
+   */
+  rowVersion: number;
 };
+
+/** Raw query shape: the pg driver returns the bigint version as a string. */
+export type ProjectPreviewRowRaw = {
+  id: string;
+  name: string;
+  status: string;
+  row_version: string;
+};
+
+/** Maps a raw query row to the wire shape, parsing the bigint version. */
+export function toPreviewRow(row: ProjectPreviewRowRaw): ProjectPreviewRow {
+  return {
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    rowVersion: Number(row.row_version),
+  };
+}
 
 /** What a mutation would change, captured inside a rolled-back transaction. */
 export type MutationPreview = {
@@ -145,22 +169,28 @@ export async function updateProjectStatus(
   tenantId: string,
   input: UpdateProjectStatusInput,
 ): Promise<MutationPreview> {
-  const columns = "id, name, status";
-  const before = await client.query<ProjectPreviewRow>(
+  // `row_version` rides along so the preview captures the version the TOCTOU
+  // re-check compares against. The UPDATE's RETURNING reflects the version
+  // AFTER the bump trigger has run: the after-preview describes the row as it
+  // will exist once committed.
+  const columns = "id, name, status, row_version";
+  const before = await client.query<ProjectPreviewRowRaw>(
     `SELECT ${columns} FROM projects
       WHERE tenant_id = $1 AND id = $2
       FOR UPDATE`,
     [tenantId, input.projectId],
   );
-  const updated = await client.query<ProjectPreviewRow>(
+  const updated = await client.query<ProjectPreviewRowRaw>(
     `UPDATE projects SET status = $3
       WHERE tenant_id = $1 AND id = $2
       RETURNING ${columns}`,
     [tenantId, input.projectId, input.status],
   );
+  const beforeRow = before.rows[0];
+  const afterRow = updated.rows[0];
   return {
-    before: before.rows[0] ?? null,
-    after: updated.rows[0] ?? null,
+    before: beforeRow ? toPreviewRow(beforeRow) : null,
+    after: afterRow ? toPreviewRow(afterRow) : null,
     affectedRows: updated.rowCount ?? 0,
   };
 }
