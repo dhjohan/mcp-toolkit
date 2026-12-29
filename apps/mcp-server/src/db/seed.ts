@@ -9,9 +9,18 @@ export const DEMO_TENANT_A = "11111111-1111-4111-8111-111111111111";
 export const DEMO_TENANT_B = "22222222-2222-4222-8222-222222222222";
 
 /**
+ * Fixed demo project ids: the seed is truly idempotent (M6), so re-running it
+ * never duplicates rows and every demo run sees the same identifiers.
+ */
+export const DEMO_PROJECT_ATLAS = "11111111-1111-4111-8111-000000000001";
+export const DEMO_PROJECT_BEACON = "11111111-1111-4111-8111-000000000002";
+export const DEMO_PROJECT_CASCADE = "22222222-2222-4222-8222-000000000001";
+
+/**
  * Inserts two synthetic tenants and a handful of projects for local demo and
- * manual testing. Idempotent via `ON CONFLICT DO NOTHING`. Never use real
- * data; this exists only to make `docker compose` + migrate + seed runnable.
+ * manual testing. Idempotent via `ON CONFLICT (id) DO NOTHING` on fixed ids.
+ * Never use real data; this exists only to make `docker compose` + migrate +
+ * seed runnable.
  */
 export async function seedDemoData(pool: Pool): Promise<void> {
   await pool.query(
@@ -23,11 +32,18 @@ export async function seedDemoData(pool: Pool): Promise<void> {
   );
 
   await pool.query(
-    `INSERT INTO projects (tenant_id, name, status) VALUES
-       ($1, 'Atlas', 'active'),
-       ($1, 'Beacon', 'archived'),
-       ($2, 'Cascade', 'active')`,
-    [DEMO_TENANT_A, DEMO_TENANT_B],
+    `INSERT INTO projects (id, tenant_id, name, status) VALUES
+       ($1, $2, 'Atlas', 'active'),
+       ($3, $2, 'Beacon', 'archived'),
+       ($4, $5, 'Cascade', 'active')
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      DEMO_PROJECT_ATLAS,
+      DEMO_TENANT_A,
+      DEMO_PROJECT_BEACON,
+      DEMO_PROJECT_CASCADE,
+      DEMO_TENANT_B,
+    ],
   );
 }
 

@@ -5,14 +5,23 @@ import { appendAuditEvent } from "../audit/ledger.js";
 import { withTenantTransaction } from "../db/pool.js";
 import type { ProposalStatus } from "../db/proposals.js";
 import {
+  toPreviewRow,
   updateProjectStatus,
   type ProjectPreviewRow,
+  type ProjectPreviewRowRaw,
   type UpdateProjectStatusInput,
 } from "../db/projects.js";
 import { redactStructuredCounted } from "../redact/redact.js";
 
 const previewRowSchema = z
-  .object({ id: z.string(), name: z.string(), status: z.string() })
+  .object({
+    id: z.string(),
+    name: z.string(),
+    status: z.string(),
+    // The version the approver saw. Comparing it closes the ABA hole: a row
+    // edited back to its approved shape still fails the check.
+    rowVersion: z.number().int().min(1),
+  })
   .strict();
 
 export type ExecuteProposalInput = {
@@ -167,13 +176,14 @@ export async function executeProjectStatusChange(
         reason: "stored preview is malformed",
       };
     }
-    const current = await client.query<ProjectPreviewRow>(
-      `SELECT id, name, status FROM projects
+    const current = await client.query<ProjectPreviewRowRaw>(
+      `SELECT id, name, status, row_version FROM projects
         WHERE tenant_id = $1 AND id = $2
         FOR UPDATE`,
       [input.tenantId, input.args.projectId],
     );
-    const currentRow = current.rows[0] ?? null;
+    const currentRaw = current.rows[0];
+    const currentRow = currentRaw ? toPreviewRow(currentRaw) : null;
     if (!sameRow(currentRow, approvedBefore.data)) {
       await markTerminal("STALE", "stale_preview");
       return {
@@ -242,7 +252,11 @@ export async function executeProjectStatusChange(
   });
 }
 
-/** Structural equality of a live row and the approved preview. */
+/**
+ * Structural equality of a live row and the approved preview, including the
+ * row version: a row edited back to its approved shape (an ABA cycle) still
+ * fails here because the version moved on.
+ */
 function sameRow(
   current: ProjectPreviewRow | null,
   approved: ProjectPreviewRow | null,
@@ -253,6 +267,7 @@ function sameRow(
   return (
     current.id === approved.id &&
     current.name === approved.name &&
-    current.status === approved.status
+    current.status === approved.status &&
+    current.rowVersion === approved.rowVersion
   );
 }
