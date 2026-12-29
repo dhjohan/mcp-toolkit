@@ -6,9 +6,14 @@ import * as z from "zod/v4";
 import { hasScope, tenantFromPrincipal } from "../auth/principal.js";
 import { MCP_AUDIT_SCOPE } from "../auth/scopes.js";
 import { sendInsufficientScope } from "../auth/scope-gate.js";
+import { restErrorHandler } from "../http/rest-errors.js";
 import { redactStructured } from "../redact/redact.js";
 import { AUDIT_EVENT_COLUMNS, type AuditEventRow } from "./ledger.js";
-import { readChainTip, verifyAuditChain } from "./verify.js";
+import {
+  readChainTip,
+  verifyAuditChain,
+  type ChainVerificationResult,
+} from "./verify.js";
 
 /**
  * Audit read API (Step 7), mounted at `/api/audit` behind the same bearer
@@ -36,6 +41,12 @@ export type AuditRouterOptions = {
   pool: Pool;
   /** RFC 9728 metadata URL advertised in 403 challenges. */
   resourceMetadataUrl: string;
+  /**
+   * TTL in milliseconds for a successful verification result. `0` (default)
+   * disables caching so sequential callers always see a fresh scan; concurrent
+   * callers still share one in-flight scan.
+   */
+  verifyCacheTtlMs?: number;
 };
 
 /** Maximum events returned by one `/events` call. */
@@ -121,6 +132,33 @@ function eventView(row: AuditEventRow): AuditEventView {
 
 export function createAuditRouter(options: AuditRouterOptions): Router {
   const router = Router();
+  const verifyCacheTtlMs = Math.max(0, options.verifyCacheTtlMs ?? 0);
+  let inFlight: Promise<ChainVerificationResult> | null = null;
+  let cached: { value: ChainVerificationResult; expiresAt: number } | null =
+    null;
+
+  const verifyChainCoalesced = (): Promise<ChainVerificationResult> => {
+    if (
+      verifyCacheTtlMs > 0 &&
+      cached !== null &&
+      cached.expiresAt > Date.now()
+    ) {
+      return Promise.resolve(cached.value);
+    }
+    if (inFlight !== null) {
+      return inFlight;
+    }
+    const scan = verifyAuditChain(options.pool).then((value) => {
+      if (verifyCacheTtlMs > 0) {
+        cached = { value, expiresAt: Date.now() + verifyCacheTtlMs };
+      }
+      return value;
+    });
+    inFlight = scan.finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
 
   router.get("/verify", async (request: Request, response: Response) => {
     const principal = principalOf(request);
@@ -133,7 +171,7 @@ export function createAuditRouter(options: AuditRouterOptions): Router {
       return;
     }
 
-    const result = await verifyAuditChain(options.pool);
+    const result = await verifyChainCoalesced();
     response.status(200).json(result);
   });
 
@@ -200,6 +238,9 @@ export function createAuditRouter(options: AuditRouterOptions): Router {
 
     response.status(200).json(redactStructured({ events, hasMore }));
   });
+
+  // Keep REST error answers out of the app-wide JSON-RPC envelope.
+  router.use(restErrorHandler);
 
   return router;
 }

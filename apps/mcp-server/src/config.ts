@@ -58,6 +58,29 @@ const configSchema = z.object({
       "DATABASE_URL must use the postgres scheme",
     )
     .optional(),
+  DB_POOL_MAX: z
+    .string()
+    .regex(/^[1-9]\d*$/, "DB_POOL_MAX must be a positive integer")
+    .default("5")
+    .transform(Number),
+  DB_CONNECTION_TIMEOUT_MS: z
+    .string()
+    .regex(/^[1-9]\d*$/, "DB_CONNECTION_TIMEOUT_MS must be a positive integer")
+    .default("5000")
+    .transform(Number),
+  DB_IDLE_TIMEOUT_MS: z
+    .string()
+    .regex(/^[1-9]\d*$/, "DB_IDLE_TIMEOUT_MS must be a positive integer")
+    .default("30000")
+    .transform(Number),
+  AUDIT_VERIFY_CACHE_MS: z
+    .string()
+    .regex(
+      /^(0|[1-9]\d*)$/,
+      "AUDIT_VERIFY_CACHE_MS must be a non-negative integer",
+    )
+    .default("0")
+    .transform(Number),
   VALKEY_URL: z
     .string()
     .url("VALKEY_URL must be a valid URL")
@@ -123,6 +146,15 @@ export type RateLimitConfig = {
   windowMs: number;
 };
 
+export type DatabasePoolConfig = {
+  /** Maximum clients in the PostgreSQL pool. */
+  max: number;
+  /** How long to wait for a pooled connection before failing, in ms. */
+  connectionTimeoutMillis: number;
+  /** How long an idle pooled client is kept before closing, in ms. */
+  idleTimeoutMillis: number;
+};
+
 export type ApprovalConfig = {
   /**
    * HMAC key protecting the MRTR `requestState`. When unset a per-process
@@ -151,6 +183,13 @@ export type AppConfig = {
    * run separately with a privileged connection.
    */
   databaseUrl?: string;
+  /** PostgreSQL pool tuning; irrelevant when `databaseUrl` is unset. */
+  dbPool: DatabasePoolConfig;
+  /**
+   * TTL in milliseconds for the `/api/audit/verify` result cache. Defaults to
+   * `0`, which disables caching while keeping single-flight coalescing.
+   */
+  auditVerifyCacheMs: number;
   /**
    * Rate-limit backend. Optional: when `VALKEY_URL` is absent, rate limiting is
    * not enforced (development mode). When present, every authenticated POST
@@ -172,6 +211,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     OAUTH_TENANT_CLAIM: env.OAUTH_TENANT_CLAIM,
     OAUTH_REQUIRED_SCOPE: env.OAUTH_REQUIRED_SCOPE,
     DATABASE_URL: env.DATABASE_URL,
+    DB_POOL_MAX: env.DB_POOL_MAX,
+    DB_CONNECTION_TIMEOUT_MS: env.DB_CONNECTION_TIMEOUT_MS,
+    DB_IDLE_TIMEOUT_MS: env.DB_IDLE_TIMEOUT_MS,
+    AUDIT_VERIFY_CACHE_MS: env.AUDIT_VERIFY_CACHE_MS,
     VALKEY_URL: env.VALKEY_URL,
     RATE_LIMIT_MAX: env.RATE_LIMIT_MAX,
     RATE_LIMIT_WINDOW_SECONDS: env.RATE_LIMIT_WINDOW_SECONDS,
@@ -205,6 +248,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       requiredScope: parsed.OAUTH_REQUIRED_SCOPE,
     },
     databaseUrl: parsed.DATABASE_URL,
+    dbPool: {
+      max: parsed.DB_POOL_MAX,
+      connectionTimeoutMillis: parsed.DB_CONNECTION_TIMEOUT_MS,
+      idleTimeoutMillis: parsed.DB_IDLE_TIMEOUT_MS,
+    },
+    auditVerifyCacheMs: parsed.AUDIT_VERIFY_CACHE_MS,
     rateLimit: parsed.VALKEY_URL
       ? {
           url: parsed.VALKEY_URL,

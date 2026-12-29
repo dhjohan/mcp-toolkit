@@ -131,10 +131,26 @@ export type RedisRateLimiterOptions = {
 export function createRedisRateLimiter(
   options: RedisRateLimiterOptions,
 ): RateLimiterBackend {
-  const client = new Redis(options.url, {
+  // ioredis parses `redis://` and `rediss://`; normalize the Valkey alias so
+  // `valkey://` deployments connect cleanly and TLS (`rediss://`) is preserved.
+  const normalizedUrl = options.url.startsWith("valkey://")
+    ? `redis://${options.url.slice("valkey://".length)}`
+    : options.url;
+  const client = new Redis(normalizedUrl, {
     connectTimeout: 2_000,
     commandTimeout: 2_500,
     maxRetriesPerRequest: 1,
+  });
+  // Without an error listener an idle disconnect emits an unhandled error.
+  // Log metadata only — never the URL or credentials.
+  client.on("error", (error) => {
+    process.stderr.write(
+      `${JSON.stringify({
+        event: "valkey_error",
+        code: (error as { code?: string }).code ?? "unknown",
+        name: error.name,
+      })}\n`,
+    );
   });
   client.defineCommand("consumeTokenBucket", {
     numberOfKeys: 1,

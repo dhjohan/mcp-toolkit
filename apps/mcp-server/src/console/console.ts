@@ -12,21 +12,25 @@ import { Router, type Request, type Response } from "express";
  *   Bearer` header. No cookies, no localStorage, no token in URLs or logs.
  * - **No build step, no third-party code.** The page is one HTML document,
  *   one script, one stylesheet, all served from this process.
- * - **Strict CSP.** `default-src 'self'` plus `frame-ancestors 'none'`; no
- *   inline scripts, styles, or event handlers, so nothing needs
+ * - **Strict CSP.** `default-src 'self'` with `base-uri 'none'`,
+ *   `form-action 'none'`, `object-src 'none'`, and `frame-ancestors 'none'`;
+ *   no inline scripts, styles, or event handlers, so nothing needs
  *   `'unsafe-inline'` and a XSS cannot exfiltrate via injected markup.
+ *   `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` are
+ *   sent on every console response.
  * - **GET-only.** Every API call is a GET; the console posts nothing, so
  *   there is no CSRF surface here (the `/approve` POST keeps its own Origin
  *   check).
  * - **XSS-safe rendering.** Event rows are built with `createElement` and
  *   `textContent`; stored data is never assigned to `innerHTML`.
  *
- * The console holds no approval logic: proposal ids link to the existing
- * `/approve/:proposalId` endpoint, which an approver acts on with their own
- * token (for example via a header-capable HTTP client).
+ * The console holds no approval logic: proposal ids are shown as plain text,
+ * and an approver acts out of band at `POST /approve/:proposalId` with their
+ * own bearer token.
  */
 
-const CONTENT_SECURITY_POLICY = "default-src 'self'; frame-ancestors 'none'";
+const CONTENT_SECURITY_POLICY =
+  "default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 
 const CONSOLE_HTML = `<!doctype html>
 <html lang="en">
@@ -92,10 +96,7 @@ const CONSOLE_HTML = `<!doctype html>
 
     <footer>
       <p>
-        Approvals are decided out of band at <code>/approve/:proposalId</code>
-        with an approver token (for example via a header-capable HTTP
-        client); this console holds no approval logic. Proposal ids link
-        there.
+        Approvals are decided out of band at POST /approve/:proposalId with an approver bearer token.
       </p>
     </footer>
   </body>
@@ -148,7 +149,7 @@ const CONSOLE_JS = `"use strict";
       throw new Error("forbidden");
     }
     if (!response.ok) {
-      throw new Error("request failed (" + response.status + ")");
+      throw new Error("HTTP " + response.status);
     }
     return response.json();
   }
@@ -166,7 +167,7 @@ const CONSOLE_JS = `"use strict";
         "Forbidden (403): the token lacks the mcp:audit scope.",
       );
     } else {
-      setStatus("token-status", "Request failed: " + message);
+      setStatus("token-status", "Request failed (" + message + ")");
     }
   }
 
@@ -217,12 +218,12 @@ const CONSOLE_JS = `"use strict";
   function proposalCell(proposalId) {
     const td = document.createElement("td");
     if (typeof proposalId === "string" && proposalId !== "") {
-      const link = document.createElement("a");
-      link.textContent = proposalId;
-      // Approvals happen out of band at this endpoint with an approver
-      // token; the console holds no approval logic.
-      link.href = "/approve/" + encodeURIComponent(proposalId);
-      td.appendChild(link);
+      // Plain text only: approvals happen out of band at the approval
+      // endpoint with an approver bearer token, and the console holds no
+      // approval logic.
+      const code = document.createElement("code");
+      code.textContent = proposalId;
+      td.appendChild(code);
     } else {
       td.textContent = "-";
     }
@@ -381,29 +382,27 @@ footer {
 export function createConsoleRouter(): Router {
   const router = Router();
 
-  router.get("/", (_request: Request, response: Response) => {
+  const securityHeaders = (response: Response): void => {
     response
-      .status(200)
       .set("Content-Security-Policy", CONTENT_SECURITY_POLICY)
       .set("Cache-Control", "no-store")
-      .type("html")
-      .send(CONSOLE_HTML);
+      .set("X-Content-Type-Options", "nosniff")
+      .set("Referrer-Policy", "no-referrer");
+  };
+
+  router.get("/", (_request: Request, response: Response) => {
+    securityHeaders(response);
+    response.status(200).type("html").send(CONSOLE_HTML);
   });
 
   router.get("/app.js", (_request: Request, response: Response) => {
-    response
-      .status(200)
-      .set("Cache-Control", "no-store")
-      .type("js")
-      .send(CONSOLE_JS);
+    securityHeaders(response);
+    response.status(200).type("js").send(CONSOLE_JS);
   });
 
   router.get("/console.css", (_request: Request, response: Response) => {
-    response
-      .status(200)
-      .set("Cache-Control", "no-store")
-      .type("css")
-      .send(CONSOLE_CSS);
+    securityHeaders(response);
+    response.status(200).type("css").send(CONSOLE_CSS);
   });
 
   return router;

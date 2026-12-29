@@ -40,7 +40,12 @@ export function createApprovalStateCodec(options: ApprovalStateCodecOptions) {
     ttlSeconds: options.ttlSeconds,
     bind: (ctx: ServerContext) => {
       const principal = ctx.http?.authInfo as VerifiedPrincipal | undefined;
-      return `${principal?.tenantId ?? ""}\u0000${principal?.userId ?? ""}`;
+      // JSON array encoding is strictly injective: a separator inside a claim
+      // can never alias a different tenant/user pair.
+      return JSON.stringify([
+        principal?.tenantId ?? "",
+        principal?.userId ?? "",
+      ]);
     },
   });
 }

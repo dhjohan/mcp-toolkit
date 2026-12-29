@@ -86,6 +86,52 @@ describe("loadConfig", () => {
   });
 });
 
+describe("database pool and audit verification configuration", () => {
+  it("applies pool tuning defaults and disables the verify cache", () => {
+    const config = loadConfig({ ...REQUIRED_ENV });
+
+    expect(config.dbPool).toEqual({
+      max: 5,
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+    });
+    expect(config.auditVerifyCacheMs).toBe(0);
+  });
+
+  it("honors explicit pool tuning and cache TTL overrides", () => {
+    const config = loadConfig({
+      ...REQUIRED_ENV,
+      DB_POOL_MAX: "12",
+      DB_CONNECTION_TIMEOUT_MS: "1500",
+      DB_IDLE_TIMEOUT_MS: "45000",
+      AUDIT_VERIFY_CACHE_MS: "5000",
+    });
+
+    expect(config.dbPool).toEqual({
+      max: 12,
+      connectionTimeoutMillis: 1_500,
+      idleTimeoutMillis: 45_000,
+    });
+    expect(config.auditVerifyCacheMs).toBe(5_000);
+  });
+
+  it("rejects invalid pool and cache values", () => {
+    for (const override of [
+      { DB_POOL_MAX: "0" },
+      { DB_POOL_MAX: "1.5" },
+      { DB_CONNECTION_TIMEOUT_MS: "0" },
+      { DB_CONNECTION_TIMEOUT_MS: "abc" },
+      { DB_IDLE_TIMEOUT_MS: "-1" },
+      { AUDIT_VERIFY_CACHE_MS: "-1" },
+      { AUDIT_VERIFY_CACHE_MS: "1.5" },
+    ]) {
+      expect(() => loadConfig({ ...REQUIRED_ENV, ...override })).toThrow(
+        /Refusing to start with invalid configuration/,
+      );
+    }
+  });
+});
+
 describe("rate limit configuration", () => {
   it("leaves rate limiting off when VALKEY_URL is absent", () => {
     const config = loadConfig({ ...REQUIRED_ENV });

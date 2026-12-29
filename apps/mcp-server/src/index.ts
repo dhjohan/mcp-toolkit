@@ -16,12 +16,34 @@ const server = app.listen(config.port, config.host, () => {
   );
 });
 
+let shuttingDown = false;
+
 function shutdown(signal: string) {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
   process.stderr.write(`${JSON.stringify({ event: "shutdown", signal })}\n`);
+  // Never let a stuck connection or pool prevent process exit.
+  const forceExit = setTimeout(() => {
+    process.exit(1);
+  }, 10_000);
+  forceExit.unref();
   server.close(() => {
-    void close().then(() => {
-      process.exit(0);
-    });
+    void close().then(
+      () => {
+        process.exit(0);
+      },
+      (error: unknown) => {
+        process.stderr.write(
+          `${JSON.stringify({
+            event: "shutdown_error",
+            name: error instanceof Error ? error.name : "unknown",
+          })}\n`,
+        );
+        process.exit(1);
+      },
+    );
   });
 }
 
