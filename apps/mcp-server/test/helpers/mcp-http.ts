@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 
 import { createApp } from "../../src/app.js";
 import type { AuditSink } from "../../src/audit/audit.js";
-import type { AuthConfig } from "../../src/config.js";
+import type { AuthConfig, DatabasePoolConfig } from "../../src/config.js";
 import type { RateLimiter } from "../../src/ratelimit/limiter.js";
 
 export const MODERN_PROTOCOL_VERSION = "2026-07-28";
@@ -20,6 +20,8 @@ export async function startTestServer(config: {
   responseMode?: "json" | "sse";
   auth: AuthConfig;
   databaseUrl?: string;
+  dbPool?: DatabasePoolConfig;
+  auditVerifyCacheMs?: number;
   auditSink?: AuditSink;
   rateLimiter?: RateLimiter;
 }): Promise<TestServer> {
@@ -30,6 +32,12 @@ export async function startTestServer(config: {
       responseMode: config.responseMode ?? "json",
       auth: config.auth,
       databaseUrl: config.databaseUrl,
+      dbPool: config.dbPool ?? {
+        max: 5,
+        connectionTimeoutMillis: 5_000,
+        idleTimeoutMillis: 30_000,
+      },
+      auditVerifyCacheMs: config.auditVerifyCacheMs ?? 0,
       // Deterministic test-only key so minted requestState verifies across
       // app instances within a test; never used outside tests.
       approval: {

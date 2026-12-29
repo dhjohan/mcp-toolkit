@@ -243,6 +243,24 @@ describe("rate-limit key and tier policy", () => {
     ).toBe("rl:tenant-a:user-1:read");
   });
 
+  it("escapes delimiter and percent-sign characters so keys cannot collide", () => {
+    expect(
+      rateLimitKey({ tenantId: "tenant:a", userId: "user%1", tier: "read" }),
+    ).toBe("rl:tenant%3Aa:user%251:read");
+
+    const tenantWithColon = rateLimitKey({
+      tenantId: "tenant:a",
+      userId: "user-1",
+      tier: "read",
+    });
+    const userWithColon = rateLimitKey({
+      tenantId: "tenant",
+      userId: "a:user-1",
+      tier: "read",
+    });
+    expect(tenantWithColon).not.toBe(userWithColon);
+  });
+
   it("maps known scopes to the highest matching tier", () => {
     expect(tierFromScopes(["mcp:status"])).toBe("read");
     expect(tierFromScopes(["mcp:read"])).toBe("read");
@@ -508,6 +526,22 @@ describeWithDocker("Valkey-backed token bucket (real Lua script)", () => {
       await backend.close();
     }
   });
+
+  it("accepts valkey:// connection URLs", async () => {
+    const backend = createRedisRateLimiter({
+      url: valkey.url.replace(/^redis:\/\//u, "valkey://"),
+      capacity: 1,
+      windowMs: 60_000,
+    });
+
+    try {
+      expect(
+        (await backend.limiter.consume("rl:valkey-test:user-1:read")).allowed,
+      ).toBe(true);
+    } finally {
+      await backend.close();
+    }
+  });
 });
 
 describeWithDocker("rate-limit denial ledger", () => {
@@ -572,6 +606,165 @@ describeWithDocker("rate-limit denial ledger", () => {
       } finally {
         await admin.end();
       }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("coalesces a burst of 429s into one ledger row while auditing every denial", async () => {
+    const store = createFakeStore();
+    const limiter = new TokenBucketRateLimiter(store, {
+      capacity: 1,
+      windowMs: 60_000,
+    });
+    const { sink, events } = captureAuditSink();
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+      auditSink: sink,
+      rateLimiter: limiter,
+    });
+    const token = await issuer.sign({
+      tenant_id: postgres.tenantA,
+      sub: "burst-user",
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const before = await admin.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM audit.audit_events
+          WHERE tool_name = $1 AND policy_decision = 'rate_limited'`,
+        [RATE_LIMIT_AUDIT_TOOL],
+      );
+
+      const allowed = await postModernMcp(
+        server.baseUrl,
+        "tools/call",
+        { name: "get_server_status", arguments: {} },
+        { token },
+      );
+      expect(allowed.response.status).toBe(200);
+
+      for (let i = 0; i < 3; i += 1) {
+        const denied = await postModernMcp(
+          server.baseUrl,
+          "tools/call",
+          { name: "get_server_status", arguments: {} },
+          { token },
+        );
+        expect(denied.response.status).toBe(429);
+      }
+
+      // Every denial emitted the identifier-only stderr audit event.
+      expect(
+        events.filter(
+          (event) =>
+            event.tool === RATE_LIMIT_AUDIT_TOOL &&
+            event.outcome === "rate_limited",
+        ),
+      ).toHaveLength(3);
+
+      // Only the first denial in the cooldown window hit the ledger.
+      const after = await admin.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM audit.audit_events
+          WHERE tool_name = $1 AND policy_decision = 'rate_limited'`,
+        [RATE_LIMIT_AUDIT_TOOL],
+      );
+      expect((after.rows[0]?.count ?? 0) - (before.rows[0]?.count ?? 0)).toBe(
+        1,
+      );
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("rate-limits GET and POST /approve with REST error bodies", async () => {
+    const store = createFakeStore();
+    const limiter = new TokenBucketRateLimiter(store, {
+      capacity: 2,
+      windowMs: 60_000,
+    });
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+      rateLimiter: limiter,
+    });
+    const token = await issuer.sign({
+      tenant_id: postgres.tenantA,
+      sub: "approver-rate-limit",
+      scope: "mcp:read mcp:approve",
+    });
+    const proposalId = "00000000-0000-0000-0000-000000000000";
+
+    try {
+      const lookup = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(lookup.status).toBe(404);
+      const badDecision = await fetch(
+        `${server.baseUrl}/approve/${proposalId}`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ decision: "maybe" }),
+        },
+      );
+      expect(badDecision.status).toBe(400);
+
+      const denied = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(denied.status).toBe(429);
+      expect(await denied.json()).toEqual({ error: "rate_limit_exceeded" });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("rate-limits GET /api/audit/verify with REST error bodies", async () => {
+    const store = createFakeStore();
+    const limiter = new TokenBucketRateLimiter(store, {
+      capacity: 1,
+      windowMs: 60_000,
+    });
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+      rateLimiter: limiter,
+    });
+    const token = await issuer.sign({
+      tenant_id: postgres.tenantA,
+      sub: "auditor-rate-limit",
+      scope: "mcp:read mcp:audit",
+    });
+    const getVerify = () =>
+      fetch(`${server.baseUrl}/api/audit/verify`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+    try {
+      const allowed = await getVerify();
+      expect(allowed.status).toBe(200);
+
+      const denied = await getVerify();
+      expect(denied.status).toBe(429);
+      expect(Number(denied.headers.get("retry-after"))).toBeGreaterThanOrEqual(
+        1,
+      );
+      expect(denied.headers.get("cache-control")).toBe("no-store");
+      expect(denied.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(await denied.json()).toEqual({ error: "rate_limit_exceeded" });
+
+      store.failBackend();
+      const unavailable = await getVerify();
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get("retry-after")).toBe("5");
+      expect(await unavailable.json()).toEqual({
+        error: "rate_limiter_unavailable",
+      });
     } finally {
       await server.close();
     }

@@ -62,7 +62,12 @@ describeWithDocker("audit console page", () => {
       expect(page.headers.get("content-type")).toContain("text/html");
       const csp = page.headers.get("content-security-policy");
       expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("base-uri 'none'");
+      expect(csp).toContain("form-action 'none'");
+      expect(csp).toContain("object-src 'none'");
       expect(csp).toContain("frame-ancestors 'none'");
+      expect(page.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(page.headers.get("referrer-policy")).toBe("no-referrer");
 
       const html = await page.text();
       // The only script tag is the external app; nothing inline, no inline
@@ -70,14 +75,30 @@ describeWithDocker("audit console page", () => {
       expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/u);
       expect(html).not.toContain("<style");
       expect(html).not.toMatch(/\son[a-z]+=/iu);
+      // Proposal ids are plain text, not pre-built approval links.
+      expect(html).not.toContain('<a href="/approve/');
+      expect(html).toContain("POST /approve/:proposalId");
+      expect(html).toContain("approver bearer token");
 
-      const script = await fetch(`${server.baseUrl}/console/app.js`);
-      expect(script.status).toBe(200);
-      expect(script.headers.get("content-type")).toContain("javascript");
+      const scriptResponse = await fetch(`${server.baseUrl}/console/app.js`);
+      expect(scriptResponse.status).toBe(200);
+      expect(scriptResponse.headers.get("content-type")).toContain(
+        "javascript",
+      );
+      expect(scriptResponse.headers.get("x-content-type-options")).toBe(
+        "nosniff",
+      );
+      expect(scriptResponse.headers.get("referrer-policy")).toBe("no-referrer");
+      const scriptText = await scriptResponse.text();
+      expect(scriptText).not.toContain('createElement("a")');
+      expect(scriptText).not.toContain('link.href = "/approve/');
+      expect(scriptText).toContain('createElement("code")');
 
-      const css = await fetch(`${server.baseUrl}/console/console.css`);
-      expect(css.status).toBe(200);
-      expect(css.headers.get("content-type")).toContain("text/css");
+      const cssResponse = await fetch(`${server.baseUrl}/console/console.css`);
+      expect(cssResponse.status).toBe(200);
+      expect(cssResponse.headers.get("content-type")).toContain("text/css");
+      expect(cssResponse.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(cssResponse.headers.get("referrer-policy")).toBe("no-referrer");
     } finally {
       await server.close();
     }

@@ -127,20 +127,47 @@ parses the body and cannot echo a request id).
 
 ## Rate limiting
 
-When `VALKEY_URL` is configured, every authenticated `POST /mcp` consumes one
-token from a per-user token bucket; the SDK's `GET`/`DELETE` handling consumes
-nothing. Buckets are keyed `rl:{tenantId}:{userId}:{tier}` from verified
-principal claims only (`tenant_id`, `sub`, and a scope-derived tier), never
-from client headers or tool arguments, and are implemented as one atomic Lua
-script on the backend.
+When `VALKEY_URL` is configured, every authenticated request to a rate-limited
+endpoint consumes one token from a per-user token bucket: `POST /mcp` (the
+SDK's `GET`/`DELETE` handling consumes nothing), `GET` and `POST /approve`, and
+`GET /api/audit/*`. Buckets are keyed
+`rl:{encodedTenant}:{encodedUser}:{tier}` from verified principal claims only
+(`tenant_id`, `sub`, and a scope-derived tier), never from client headers or
+tool arguments. Tenant and user ids are percent-encoded (`:` and `%` are
+escaped) so a delimiter inside an id cannot collide with another principal's
+key; ordinary ids keep the plain `rl:tenant-a:user-1:read` form. Buckets are
+implemented as one atomic Lua script on the backend.
 
 - `RATE_LIMIT_MAX` (default `60`) is the bucket capacity (burst size).
 - `RATE_LIMIT_WINDOW_SECONDS` (default `60`) is the time to refill an empty
   bucket.
 
+`/mcp` denials keep the JSON-RPC envelope: `429` with code `-32000` (or `503`
+with code `-32000` when the backend is unavailable). `/approve` and
+`/api/audit` answer with REST bodies instead, still with `Retry-After`:
+`429 {"error":"rate_limit_exceeded"}` and
+`503 {"error":"rate_limiter_unavailable"}` (with `Retry-After: 5`).
+
 When `VALKEY_URL` is unset, rate limiting is disabled (development mode).
 Denials emit an identifier-only audit event with `tool: "rate_limit"` and
 `outcome: "rate_limited"`; backend failures emit `outcome: "error"`.
+
+With a database configured, a `429` also appends a `rate_limited` row to the
+audit ledger, but writes are coalesced by a per-bucket-key cooldown (default
+`10000` ms): the first denial for a key in the window writes immediately and
+repeated denials inside the window emit only the stderr audit event, so a 429
+burst cannot serialize every request on the ledger's global advisory lock. A
+ledger write failure still propagates as `500` rather than serving an
+unaudited denial.
+
+## HTTP security headers
+
+`X-Powered-By` is disabled process-wide. `/approve` and `/api/audit` responses
+carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; their
+error answers use the REST shape (`400 {"error":"invalid_request"}` for a
+malformed JSON body or invalid input, `500 {"error":"internal_error"}` for
+unexpected failures) rather than the MCP JSON-RPC envelope. Console responses
+add `Referrer-Policy: no-referrer` and the strict CSP below.
 
 ## Tool output sanitization
 
@@ -236,8 +263,11 @@ A `requestState` that is tampered with, expired, or bound to another principal i
 | Proposal expired (it is marked `EXPIRED`)          | 410  |
 | Browser `Origin` header does not match this server | 403  |
 | Malformed body                                     | 400  |
+| Rate limit exceeded (limiter configured)           | 429  |
+| Rate-limit backend unavailable                     | 503  |
 
-Approval URLs carry no credentials. The endpoint has no cookies or ambient credentials (bearer tokens only), so classic CSRF does not apply; the `Origin` check is defense in depth (the Step 7 console holds its bearer token in `sessionStorage` and sends it the same way, so this check stays).
+Rate-limit and unexpected-error bodies on `/approve` are REST-shaped (see
+HTTP security headers and Rate limiting). Approval URLs carry no credentials. The endpoint has no cookies or ambient credentials (bearer tokens only), so classic CSRF does not apply; the `Origin` check is defense in depth (the Step 7 console holds its bearer token in `sessionStorage` and sends it the same way, so this check stays).
 
 ## Durable audit ledger (Step 7)
 
@@ -272,11 +302,11 @@ Mounted at `/api/audit` only when `DATABASE_URL` is set (otherwise every path an
 
 Tenant scoping is mandatory: event queries are pinned to the verified principal's tenant server-side, the `tenant` parameter is rejected (strict query schema), and cross-tenant audit reads are not offered. `/verify` and `/head` are chain-wide by design (the chain is global) and disclose no row content — only the integrity verdict and the tip hash.
 
-`brokenAtSeqId` is the first row that failed either check (recomputed hash mismatch, or a predecessor link that does not match genesis / the previous row's hash); it is `null` for an intact chain. `totalVerified` counts every row examined.
+`brokenAtSeqId` is the first row that failed either check (recomputed hash mismatch, or a predecessor link that does not match genesis / the previous row's hash); it is `null` for an intact chain. `totalVerified` counts every row examined. Concurrent `/verify` calls are coalesced single-flight into one database scan. `AUDIT_VERIFY_CACHE_MS` (default `0`, caching disabled) optionally caches a successful verdict for that many milliseconds; a failed verification is never cached.
 
 ### Console
 
-`GET /console` (also only when `DATABASE_URL` is set) serves a minimal read-only debugging page plus two same-origin static assets (`/console/app.js`, `/console/console.css`). The page is public and carries no secrets; the visitor's bearer token (which must hold `mcp:audit`) is kept in the tab's `sessionStorage` and sent only as an `Authorization: Bearer` header to the endpoints above. Responses carry `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`; there are no inline scripts, styles, or event handlers, no cookies, no third-party code, and no build step. Every call the page makes is a GET. The console renders the event table, the verification verdict, and the chain head, and links proposal ids to `/approve/:proposalId` — it contains no approval logic.
+`GET /console` (also only when `DATABASE_URL` is set) serves a minimal read-only debugging page plus two same-origin static assets (`/console/app.js`, `/console/console.css`). The page is public and carries no secrets; the visitor's bearer token (which must hold `mcp:audit`) is kept in the tab's `sessionStorage` and sent only as an `Authorization: Bearer` header to the endpoints above. Responses carry `Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`; there are no inline scripts, styles, or event handlers, no cookies, no third-party code, and no build step. Every call the page makes is a GET. The console renders the event table, the verification verdict, and the chain head. Proposal ids are rendered as plain `<code>` text, not links: approvals are decided out of band at `POST /approve/:proposalId` with an approver bearer token, and the console contains no approval logic.
 
 ## Not supported (by design)
 
@@ -297,8 +327,8 @@ The contract above is enforced by tests under `apps/mcp-server/test/`:
 | `mcp.legacy-protocol.test.ts` | Legacy `initialize`, negotiation fallback, GET/DELETE 405, no session IDs                                                                                   |
 | `mcp.response-modes.test.ts`  | JSON and SSE response modes                                                                                                                                 |
 | `verifier.test.ts`            | Token verification: issuer, audience, signature, expiry, tenant claim, subject, scope parsing                                                               |
-| `config.test.ts`              | Fail-closed configuration validation, including rate-limit settings                                                                                         |
-| `ratelimit.test.ts`           | Token-bucket unit behavior, key/tier policy, `429`/`503` gate, real Valkey script                                                                           |
+| `config.test.ts`              | Fail-closed configuration validation, including pool, audit-cache, and rate-limit settings                                                                  |
+| `ratelimit.test.ts`           | Token-bucket unit behavior, collision-safe key/tier policy, `429`/`503` gate and REST bodies, denial coalescing, real Valkey script                         |
 | `untrusted.test.ts`           | Unicode stripping, `<untrusted_data>` framing and escaping, structured sanitization                                                                         |
 | `scopes.test.ts`              | Scope metadata, discovery filtering, `403 insufficient_scope` invocation gate                                                                               |
 | `approval.test.ts`            | requestState binding/tamper rejection, approval endpoint (scope, SoD, tenant, conflict, origin), MRTR round trip, ledger rows across the proposal lifecycle |

@@ -60,6 +60,18 @@ describe("approval requestState", () => {
     ).rejects.toThrow();
   });
 
+  it("encodes the binding so separators cannot collide across principals", async () => {
+    // Under a naive `tenant\0user` join these two principals would alias.
+    const state = await codec.mint(
+      payload,
+      ctxFor("tenant-a", "user-1\u0000tenant-b"),
+    );
+
+    await expect(
+      codec.verify(state, ctxFor("tenant-a\u0000user-1", "tenant-b")),
+    ).rejects.toThrow();
+  });
+
   it("rejects a tampered state", async () => {
     const state = await codec.mint(payload, ctxFor("tenant-a", "user-1"));
     const [prefix, body, mac] = state.split(".");
@@ -415,6 +427,32 @@ describeWithDocker("approval endpoint", () => {
         body: JSON.stringify({ decision: "approve" }),
       });
       expect(decided.status).toBe(403);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("answers malformed JSON with a REST error body and security headers", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    try {
+      const proposalId = await createPendingProposal();
+      const token = await approverToken();
+      const response = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: "{not-json",
+      });
+      expect(response.status).toBe(400);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("x-powered-by")).toBeNull();
+      expect(await response.json()).toEqual({ error: "invalid_request" });
     } finally {
       await server.close();
     }

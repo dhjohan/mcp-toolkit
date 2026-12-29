@@ -69,12 +69,17 @@ describeWithDocker("audit API", () => {
     baseUrl: string,
     token: string,
     path: string,
-  ): Promise<{ status: number; body: Record<string, unknown> }> {
+  ): Promise<{
+    status: number;
+    headers: Headers;
+    body: Record<string, unknown>;
+  }> {
     const response = await fetch(`${baseUrl}${path}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     return {
       status: response.status,
+      headers: response.headers,
       body: (await response.json()) as Record<string, unknown>,
     };
   }
@@ -125,6 +130,10 @@ describeWithDocker("audit API", () => {
         "/api/audit/verify",
       );
       expect(verification.status).toBe(200);
+      expect(verification.headers.get("cache-control")).toBe("no-store");
+      expect(verification.headers.get("x-content-type-options")).toBe(
+        "nosniff",
+      );
       expect(verification.body).toMatchObject({
         valid: true,
         brokenAtSeqId: null,

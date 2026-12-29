@@ -30,6 +30,7 @@ export async function dryRunInTenantTransaction<T>(
   timeouts: DryRunTimeouts = {},
 ): Promise<T> {
   const client = await pool.connect();
+  let releaseError: Error | undefined;
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.tenant_id', $1, true)", [
@@ -44,8 +45,16 @@ export async function dryRunInTenantTransaction<T>(
     return await fn(client);
   } finally {
     // Always discard: a preview must have no side effects, whether `fn`
-    // succeeded or failed. The original error (if any) propagates.
-    await client.query("ROLLBACK").catch(() => undefined);
-    client.release();
+    // succeeded or failed. The original error (if any) propagates. A failed
+    // rollback is passed to release so the pool drops the broken connection.
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      releaseError =
+        rollbackError instanceof Error
+          ? rollbackError
+          : new Error("rollback failed");
+    }
+    client.release(releaseError);
   }
 }

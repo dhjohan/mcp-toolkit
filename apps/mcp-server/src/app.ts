@@ -19,6 +19,7 @@ import { supportedScopes, toolScopes } from "./auth/scopes.js";
 import { createTokenVerifier } from "./auth/verifier.js";
 import type { AppConfig } from "./config.js";
 import { createPool } from "./db/pool.js";
+import { clientErrorStatus, restErrorHandler } from "./http/rest-errors.js";
 import type { RateLimiter } from "./ratelimit/limiter.js";
 import { createRateLimitGate } from "./ratelimit/gate.js";
 import {
@@ -27,15 +28,14 @@ import {
 } from "./ratelimit/redis.js";
 import { buildServer } from "./server.js";
 
-function clientErrorStatus(error: unknown): number | undefined {
-  if (typeof error !== "object" || error === null || !("status" in error)) {
-    return undefined;
-  }
-  const status = (error as { status?: unknown }).status;
-  if (typeof status !== "number" || !Number.isInteger(status)) {
-    return undefined;
-  }
-  return status >= 400 && status < 500 ? status : undefined;
+function noStoreHeaders(
+  _request: Request,
+  response: Response,
+  next: NextFunction,
+): void {
+  response.set("Cache-Control", "no-store");
+  response.set("X-Content-Type-Options", "nosniff");
+  next();
 }
 
 export type App = {
@@ -55,6 +55,7 @@ export type AppOptions = {
 
 export function createApp(config: AppConfig, options: AppOptions = {}): App {
   const app = createMcpExpressApp();
+  app.disable("x-powered-by");
   const verifier = createTokenVerifier(config.auth);
   const resourceUrl = new URL(config.auth.resourceUrl);
   const metadataUrl = getOAuthProtectedResourceMetadataUrl(resourceUrl);
@@ -63,7 +64,9 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
   // The pool is created once and shared across per-request server instances.
   // When DATABASE_URL is unset it stays undefined and database-backed tools
   // are not registered (fail closed).
-  const pool = config.databaseUrl ? createPool(config.databaseUrl) : undefined;
+  const pool = config.databaseUrl
+    ? createPool(config.databaseUrl, config.dbPool)
+    : undefined;
   const auditSink = options.auditSink ?? createAuditSink();
 
   // Rate limiting is enforced only when VALKEY_URL is configured (or a test
@@ -160,12 +163,28 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
   // same bearer wall as /mcp and a database; without DATABASE_URL neither is
   // mounted at all.
   if (pool) {
+    // REST endpoints never cache sensitive approval/audit responses and never
+    // let a browser sniff their declared content types. Mounted before the
+    // bearer wall so 401/403 answers carry the headers too.
+    app.use("/approve", noStoreHeaders);
+    app.use("/api/audit", noStoreHeaders);
+
     app.use(
       "/approve",
       requireBearerAuth({
         verifier,
         expectedResource: resourceUrl,
         resourceMetadataUrl: metadataUrl,
+      }),
+    );
+    app.use(
+      "/approve",
+      createRateLimitGate({
+        limiter: rateLimiter,
+        auditSink,
+        pool,
+        methods: ["GET", "POST"],
+        responseFormat: "rest",
       }),
     );
     app.use(
@@ -177,6 +196,10 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
         allowedOrigin: resourceUrl.origin,
       }),
     );
+    // Catches body-parser errors (raised before the router) as well as any
+    // error bubbling out of the router, keeping REST error bodies REST-shaped.
+    app.use("/approve", restErrorHandler);
+
     app.use(
       "/api/audit",
       requireBearerAuth({
@@ -187,8 +210,23 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
     );
     app.use(
       "/api/audit",
-      createAuditRouter({ pool, resourceMetadataUrl: metadataUrl }),
+      createRateLimitGate({
+        limiter: rateLimiter,
+        auditSink,
+        pool,
+        methods: ["GET"],
+        responseFormat: "rest",
+      }),
     );
+    app.use(
+      "/api/audit",
+      createAuditRouter({
+        pool,
+        resourceMetadataUrl: metadataUrl,
+        verifyCacheTtlMs: config.auditVerifyCacheMs,
+      }),
+    );
+    app.use("/api/audit", restErrorHandler);
     // Audit console (Step 7): public static page with no secrets; every API
     // call it makes is authenticated by the visitor's own bearer token.
     // Mounted only with a database because the ledger API needs one.
