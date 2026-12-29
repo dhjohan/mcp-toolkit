@@ -577,14 +577,36 @@ describeWithDocker("approval endpoint", () => {
       expect(row.rows[0]?.status).toBe("APPROVED");
 
       // Same refusal when the stored tool name does not match, even with a
-      // matching argument hash, and still without touching the state.
-      await admin.query(
-        "UPDATE proposals SET tool_name = 'other_tool' WHERE id = $1",
-        [proposalId],
+      // matching argument hash, and still without touching the state. The
+      // `0004` immutability trigger forbids rewriting a proposal's tool name
+      // in place, so stand up a second, already-APPROVED proposal that carries
+      // the foreign tool name from the start (INSERT is not definition-frozen;
+      // only later UPDATEs are).
+      const insertedWrongTool = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, before_preview, after_preview,
+            affected_rows, nonce, expires_at, status, approved_by, approved_at)
+         VALUES (gen_random_uuid(), $1, 'requester-1', 'client-a',
+                 'other_tool', $2, '{}'::jsonb,
+                 '{"id":"x","name":"Atlas","status":"active","rowVersion":1}'::jsonb,
+                 '{"id":"x","name":"Atlas","status":"archived","rowVersion":2}'::jsonb,
+                 1, $3, now() + interval '5 minutes',
+                 'APPROVED', 'approver-1', now())
+         RETURNING id`,
+        [
+          postgres.tenantA,
+          "b".repeat(64),
+          `nonce-${Math.random().toString(16).slice(2)}`,
+        ],
       );
+      const wrongToolId = insertedWrongTool.rows[0]?.id;
+      if (!wrongToolId) {
+        throw new Error("Wrong-tool proposal insert returned no id");
+      }
       const wrongTool = await executeProjectStatusChange(pool, {
         tenantId: postgres.tenantA,
-        proposalId,
+        proposalId: wrongToolId,
         executedBy: "requester-1",
         clientId: "client-a",
         canonicalArgsHash: "b".repeat(64), // matches the stored hash
@@ -593,10 +615,13 @@ describeWithDocker("approval endpoint", () => {
           status: "archived",
         },
       });
-      expect(wrongTool).toEqual({ status: "ARGS_MISMATCH", proposalId });
+      expect(wrongTool).toEqual({
+        status: "ARGS_MISMATCH",
+        proposalId: wrongToolId,
+      });
       const afterWrongTool = await admin.query<{ status: string }>(
         "SELECT status FROM proposals WHERE id = $1",
-        [proposalId],
+        [wrongToolId],
       );
       expect(afterWrongTool.rows[0]?.status).toBe("APPROVED");
     } finally {
