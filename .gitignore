@@ -23,6 +23,7 @@ desktop.ini
 *.local.json
 *.local.yaml
 *.local.yml
+repomix-output.xml
 
 # --- Maintainer-local notes (intentionally never published) ---
 /HANDOFF.md
