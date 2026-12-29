@@ -120,4 +120,35 @@ describe("scope model", () => {
       await server.close();
     }
   });
+
+  it("treats prototype-ish tool names as unknown tools, never as scoped tools", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: UNUSED_DATABASE_URL,
+    });
+    try {
+      const token = await issuer.sign();
+      for (const name of ["toString", "constructor", "__proto__"]) {
+        const { response, body } = await postModernMcp(
+          server.baseUrl,
+          "tools/call",
+          { name, arguments: {} },
+          { token },
+        );
+
+        // The gate must not resolve these to prototype members: no 403 and
+        // no prototype internals echoed into the challenge header.
+        expect(response.status).not.toBe(403);
+        const challenge = response.headers.get("www-authenticate") ?? "";
+        expect(challenge).not.toContain("insufficient_scope");
+        expect(challenge).not.toContain("[native code]");
+        expect(challenge).not.toContain("[object Object]");
+        expect(challenge).not.toContain("constructor");
+        // Unknown tools are refused in-band as -32602.
+        expect(body.error?.code).toBe(-32602);
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });

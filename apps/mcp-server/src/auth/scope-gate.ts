@@ -44,7 +44,12 @@ export function createScopeGate(options: ScopeGateOptions): RequestHandler {
     }
 
     const toolName = body.params.name;
-    const requiredScope = options.toolScopes[toolName];
+    // Own-property lookup only: tool names like "toString" or "constructor"
+    // must never resolve to a prototype member (e.g. a scope string) and be
+    // treated as scoped tools.
+    const requiredScope = Object.hasOwn(options.toolScopes, toolName)
+      ? options.toolScopes[toolName]
+      : undefined;
     if (requiredScope === undefined) {
       next();
       return;

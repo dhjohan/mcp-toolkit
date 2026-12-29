@@ -4,8 +4,9 @@ import type { ServerContext } from "@modelcontextprotocol/server";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { executeProjectStatusChange } from "../src/approval/execution.js";
 import { createApprovalStateCodec } from "../src/approval/state.js";
-import { createPool } from "../src/db/pool.js";
+import { createPool, withTenantTransaction } from "../src/db/pool.js";
 import { postModernMcp, startTestServer } from "./helpers/mcp-http.js";
 import { testAuthConfig } from "./helpers/auth-fixture.js";
 import { startTestIssuer, type TestIssuer } from "./helpers/oidc.js";
@@ -432,6 +433,36 @@ describeWithDocker("approval endpoint", () => {
     }
   });
 
+  it("answers invalid proposal ids with 400 before any lookup", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    try {
+      const token = await approverToken();
+      // Neither the transport nor the DB is reached: the id is validated
+      // first and the refusal is a fixed shape.
+      const get = await fetch(`${server.baseUrl}/approve/not-a-uuid`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(get.status).toBe(400);
+      expect(await get.json()).toEqual({ error: "invalid_request" });
+
+      const post = await fetch(`${server.baseUrl}/approve/not-a-uuid`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "approve" }),
+      });
+      expect(post.status).toBe(400);
+      expect(await post.json()).toEqual({ error: "invalid_request" });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("answers malformed JSON with a REST error body and security headers", async () => {
     const server = await startTestServer({
       auth: testAuthConfig(issuer),
@@ -454,6 +485,206 @@ describeWithDocker("approval endpoint", () => {
       expect(response.headers.get("x-powered-by")).toBeNull();
       expect(await response.json()).toEqual({ error: "invalid_request" });
     } finally {
+      await server.close();
+    }
+  });
+
+  it("accepts a browser POST whose origin matches the configured approval base URL", async () => {
+    // The deployment's approval base URL lives on a different origin than the
+    // resource endpoint: the origin check must follow the configured base,
+    // not the resource URL's origin.
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+      approvalBaseUrl: "https://guard.example.com/approve/",
+    });
+    try {
+      const proposalId = await createPendingProposal();
+      const token = await approverToken();
+
+      // Accepted origin (the configured approval origin): the SDK's default
+      // localhost Origin validation must let it reach the router, and the
+      // router's exact-origin check must accept it, so the decision is
+      // recorded rather than refused.
+      const accepted = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          origin: "https://guard.example.com",
+        },
+        body: JSON.stringify({ decision: "reject" }),
+      });
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toMatchObject({
+        status: "REJECTED",
+        proposalId,
+      });
+
+      // The server's own origin is not the configured approval origin.
+      const refused = await fetch(`${server.baseUrl}/approve/${proposalId}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          origin: `${server.baseUrl}`,
+        },
+        body: JSON.stringify({ decision: "reject" }),
+      });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: "invalid_origin" });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a mismatched-hash execution without moving the proposal out of APPROVED", async () => {
+    const pool = createPool(postgres.appUrl);
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const proposalId = await createPendingProposal();
+      // Approve it through a legal PENDING -> APPROVED transition, the same
+      // shape the approval endpoint produces.
+      await withTenantTransaction(pool, postgres.tenantA, (client) =>
+        client.query(
+          `UPDATE proposals
+             SET status = 'APPROVED', approved_by = 'approver-1', approved_at = now()
+           WHERE tenant_id = $1 AND id = $2`,
+          [postgres.tenantA, proposalId],
+        ),
+      );
+
+      const result = await executeProjectStatusChange(pool, {
+        tenantId: postgres.tenantA,
+        proposalId,
+        executedBy: "requester-1",
+        clientId: "client-a",
+        canonicalArgsHash: "c".repeat(64), // does not match the stored hash
+        args: {
+          projectId: "11111111-1111-4111-8111-111111111111",
+          status: "archived",
+        },
+      });
+
+      expect(result).toEqual({ status: "ARGS_MISMATCH", proposalId });
+
+      // The proposal stays APPROVED: a mismatch is a rejection, never a
+      // terminal abort that would destroy the evidence.
+      const row = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [proposalId],
+      );
+      expect(row.rows[0]?.status).toBe("APPROVED");
+
+      // Same refusal when the stored tool name does not match, even with a
+      // matching argument hash, and still without touching the state. The
+      // `0004` immutability trigger forbids rewriting a proposal's tool name
+      // in place, so stand up a second, already-APPROVED proposal that carries
+      // the foreign tool name from the start (INSERT is not definition-frozen;
+      // only later UPDATEs are).
+      const insertedWrongTool = await admin.query<{ id: string }>(
+        `INSERT INTO proposals
+           (id, tenant_id, requester_user_id, requester_client_id, tool_name,
+            canonical_args_hash, args, before_preview, after_preview,
+            affected_rows, nonce, expires_at, status, approved_by, approved_at)
+         VALUES (gen_random_uuid(), $1, 'requester-1', 'client-a',
+                 'other_tool', $2, '{}'::jsonb,
+                 '{"id":"x","name":"Atlas","status":"active","rowVersion":1}'::jsonb,
+                 '{"id":"x","name":"Atlas","status":"archived","rowVersion":2}'::jsonb,
+                 1, $3, now() + interval '5 minutes',
+                 'APPROVED', 'approver-1', now())
+         RETURNING id`,
+        [
+          postgres.tenantA,
+          "b".repeat(64),
+          `nonce-${Math.random().toString(16).slice(2)}`,
+        ],
+      );
+      const wrongToolId = insertedWrongTool.rows[0]?.id;
+      if (!wrongToolId) {
+        throw new Error("Wrong-tool proposal insert returned no id");
+      }
+      const wrongTool = await executeProjectStatusChange(pool, {
+        tenantId: postgres.tenantA,
+        proposalId: wrongToolId,
+        executedBy: "requester-1",
+        clientId: "client-a",
+        canonicalArgsHash: "b".repeat(64), // matches the stored hash
+        args: {
+          projectId: "11111111-1111-4111-8111-111111111111",
+          status: "archived",
+        },
+      });
+      expect(wrongTool).toEqual({
+        status: "ARGS_MISMATCH",
+        proposalId: wrongToolId,
+      });
+      const afterWrongTool = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [wrongToolId],
+      );
+      expect(afterWrongTool.rows[0]?.status).toBe("APPROVED");
+    } finally {
+      await pool.end();
+      await admin.end();
+    }
+  });
+
+  it("builds approval URLs from a base without a trailing slash", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+      // Bypasses config normalization on purpose: the URL join must also
+      // handle an unnormalized base defensively.
+      approvalBaseUrl: "https://guard.example.com/approve",
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const created = await admin.query<{ id: string }>(
+        `INSERT INTO projects (tenant_id, name, status)
+         VALUES ($1, 'Link Demo', 'active') RETURNING id`,
+        [postgres.tenantA],
+      );
+      const projectId = created.rows[0]?.id;
+      if (!projectId) {
+        throw new Error("Project insert returned no id");
+      }
+
+      const requester = await issuer.sign({
+        tenant_id: postgres.tenantA,
+        sub: "requester-1",
+        scope: "mcp:read mcp:write",
+      });
+      const first = await postModernMcp<{
+        inputRequests?: {
+          approve?: {
+            method?: string;
+            params?: { mode?: string; url?: string };
+          };
+        };
+      }>(
+        server.baseUrl,
+        "tools/call",
+        {
+          name: "update_project_status",
+          arguments: { projectId, status: "archived" },
+        },
+        {
+          token: requester,
+          clientCapabilities: { elicitation: { url: {} } },
+        },
+      );
+      expect(first.body.error).toBeUndefined();
+      const approve = first.body.result?.inputRequests?.approve;
+      expect(approve?.method).toBe("elicitation/create");
+      expect(approve?.params?.mode).toBe("url");
+      expect(approve?.params?.url).toMatch(
+        /^https:\/\/guard\.example\.com\/approve\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      );
+
+      await admin.query("DELETE FROM projects WHERE id = $1", [projectId]);
+    } finally {
+      await admin.end();
       await server.close();
     }
   });

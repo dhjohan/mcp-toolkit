@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 
+import { CanonicalizationError } from "../canonical/jcs.js";
 import {
   AUDIT_EVENT_COLUMNS,
   AUDIT_GENESIS_HASH,
@@ -36,7 +37,7 @@ import {
 export type ChainVerificationResult = {
   /** True when every row's hash and predecessor link checked out. */
   valid: boolean;
-  /** Number of rows examined (the whole table, when `valid` is true). */
+  /** Number of rows that verified cleanly (stops at the first failure). */
   totalVerified: number;
   /** `seq_id` of the first row that failed, or null when the chain is intact. */
   brokenAtSeqId: number | null;
@@ -50,21 +51,38 @@ export function verifyChainRows(
   rows: AuditEventRow[],
 ): ChainVerificationResult {
   let expectedPrev = AUDIT_GENESIS_HASH;
+  let verified = 0;
   for (const row of rows) {
-    const fields = auditEventFieldsFromRow(row);
-    if (
-      row.prev_hash !== expectedPrev ||
-      computeAuditRowHash(fields) !== row.row_hash
-    ) {
+    let fields;
+    try {
+      fields = auditEventFieldsFromRow(row);
+      if (
+        row.prev_hash !== expectedPrev ||
+        computeAuditRowHash(fields) !== row.row_hash
+      ) {
+        return {
+          valid: false,
+          totalVerified: verified,
+          brokenAtSeqId: Number(row.seq_id),
+        };
+      }
+    } catch (error) {
+      // An unserializable row cannot be verified: it is broken at this point
+      // (never a silent pass and never an unhandled exception escaping the
+      // verification path).
+      if (!(error instanceof CanonicalizationError)) {
+        throw error;
+      }
       return {
         valid: false,
-        totalVerified: rows.length,
+        totalVerified: verified,
         brokenAtSeqId: Number(row.seq_id),
       };
     }
     expectedPrev = row.row_hash;
+    verified += 1;
   }
-  return { valid: true, totalVerified: rows.length, brokenAtSeqId: null };
+  return { valid: true, totalVerified: verified, brokenAtSeqId: null };
 }
 
 /**

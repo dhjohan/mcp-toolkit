@@ -240,6 +240,37 @@ describe("approval configuration", () => {
     });
   });
 
+  it("normalizes APPROVAL_BASE_URL to end with a trailing slash", () => {
+    // The approval URL is built by joining the base with the proposal id;
+    // a missing trailing slash would drop the final path segment.
+    const config = loadConfig({
+      ...REQUIRED_ENV,
+      APPROVAL_BASE_URL: "https://guard.example.com/approve",
+    });
+
+    expect(config.approval.baseUrl).toBe("https://guard.example.com/approve/");
+  });
+
+  it("leaves a configured trailing slash untouched", () => {
+    const config = loadConfig({
+      ...REQUIRED_ENV,
+      APPROVAL_BASE_URL: "https://guard.example.com/approve/",
+    });
+
+    expect(config.approval.baseUrl).toBe("https://guard.example.com/approve/");
+  });
+
+  it("rejects APPROVAL_BASE_URL with a query string or fragment", () => {
+    for (const value of [
+      "https://guard.example.com/approve?tenant=a",
+      "https://guard.example.com/approve#review",
+    ]) {
+      expect(() =>
+        loadConfig({ ...REQUIRED_ENV, APPROVAL_BASE_URL: value }),
+      ).toThrow(/APPROVAL_BASE_URL/);
+    }
+  });
+
   it("rejects a secret shorter than 32 characters", () => {
     expect(() =>
       loadConfig({ ...REQUIRED_ENV, APPROVAL_HMAC_SECRET: "too-short" }),

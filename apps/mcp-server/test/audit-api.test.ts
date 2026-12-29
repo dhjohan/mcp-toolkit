@@ -257,6 +257,8 @@ describeWithDocker("audit API", () => {
         "/api/audit/events?limit=201",
         "/api/audit/events?limit=abc",
         "/api/audit/events?from=0",
+        "/api/audit/events?from=10&to=1",
+        "/api/audit/events?from=9007199254740993",
         "/api/audit/events?tenant=anyone",
       ]) {
         const bad = await auditGet(server.baseUrl, auditorA, path);
@@ -350,10 +352,26 @@ describeWithDocker("audit API", () => {
         [middle.seqId],
       );
       await enableTrigger();
-      expect(await verify()).toMatchObject({
+      const tamperedVerify = await verify();
+      expect(tamperedVerify).toMatchObject({
         valid: false,
         brokenAtSeqId: middle.seqId,
       });
+      // Verified counts stop at the failure: exactly the rows before the
+      // tampered row (not the whole table).
+      const rowsBeforeMiddle = await admin.query<{ cnt: string }>(
+        "SELECT count(*)::int AS cnt FROM audit.audit_events WHERE seq_id < $1",
+        [middle.seqId],
+      );
+      const rowsTotal = await admin.query<{ cnt: string }>(
+        "SELECT count(*)::int AS cnt FROM audit.audit_events",
+      );
+      expect(tamperedVerify.totalVerified).toBe(
+        Number(rowsBeforeMiddle.rows[0]?.cnt ?? 0),
+      );
+      expect(tamperedVerify.totalVerified as number).toBeLessThan(
+        Number(rowsTotal.rows[0]?.cnt ?? 0),
+      );
       await disableTrigger();
       await admin.query(
         "UPDATE audit.audit_events SET sanitized_args = $2::jsonb WHERE seq_id = $1",

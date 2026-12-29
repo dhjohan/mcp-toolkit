@@ -7,6 +7,7 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import {
   createMcpHandler,
   getOAuthProtectedResourceMetadataUrl,
+  localhostAllowedOrigins,
 } from "@modelcontextprotocol/server";
 
 import { createApprovalRouter } from "./approval/routes.js";
@@ -54,7 +55,25 @@ export type AppOptions = {
 };
 
 export function createApp(config: AppConfig, options: AppOptions = {}): App {
-  const app = createMcpExpressApp();
+  const approvalBaseUrl =
+    config.approval.baseUrl ??
+    new URL("/approve/", config.auth.resourceUrl).toString();
+  // The Origin allowed on browser-sent approval POSTs is the origin of the
+  // deployment's approval base URL (browsers send the scheme + host of where
+  // the page lives, not the resource endpoint): when APPROVAL_BASE_URL is
+  // configured it may be a different origin, and it takes precedence.
+  const approvalOrigin = new URL(approvalBaseUrl).origin;
+  // The SDK's default localhost Origin validation would reject a browser POST
+  // from the configured approval origin before the approval router can run.
+  // Allow its hostname alongside the localhost-class defaults; the approval
+  // router still enforces an exact origin match for POST /approve.
+  const allowedOriginHostnames = [
+    ...new Set([
+      ...localhostAllowedOrigins(),
+      new URL(approvalBaseUrl).hostname,
+    ]),
+  ];
+  const app = createMcpExpressApp({ allowedOrigins: allowedOriginHostnames });
   app.disable("x-powered-by");
   const verifier = createTokenVerifier(config.auth);
   const resourceUrl = new URL(config.auth.resourceUrl);
@@ -83,10 +102,6 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
     secret: config.approval.hmacSecret,
     ttlSeconds: config.approval.ttlSeconds,
   });
-  const approvalBaseUrl =
-    config.approval.baseUrl ??
-    new URL("/approve/", config.auth.resourceUrl).toString();
-
   const handler = createMcpHandler(
     (ctx) =>
       buildServer(ctx.authInfo, config.auth.requiredScope, {
@@ -193,7 +208,7 @@ export function createApp(config: AppConfig, options: AppOptions = {}): App {
         pool,
         auditSink,
         resourceMetadataUrl: metadataUrl,
-        allowedOrigin: resourceUrl.origin,
+        allowedOrigin: approvalOrigin,
       }),
     );
     // Catches body-parser errors (raised before the router) as well as any
