@@ -9,7 +9,9 @@
     "test": "vitest run",
     "start": "node dist/index.js",
     "db:migrate": "node dist/db/migrate.js",
-    "db:seed": "node dist/db/seed.js"
+    "db:seed": "node dist/db/seed.js",
+    "db:setup": "node scripts/db-setup.mjs",
+    "demo": "node scripts/demo.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "2.0.3",
