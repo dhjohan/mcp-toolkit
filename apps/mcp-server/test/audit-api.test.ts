@@ -503,4 +503,75 @@ describeWithDocker("audit API", () => {
       await server.close();
     }
   });
+
+  it("caches valid verify verdicts, never caches failures, and coalesces concurrent calls", async () => {
+    const cacheMs = 300;
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+      auditVerifyCacheMs: cacheMs,
+    });
+    const auditor = await auditToken(postgres.tenantA, "cache-auditor");
+    const admin = createPool(postgres.adminUrl);
+    try {
+      const probe = await appendProbe(postgres.tenantA);
+      const original = await readRow(admin, probe.seqId);
+
+      const verify = () =>
+        auditGet(server.baseUrl, auditor, "/api/audit/verify");
+
+      // Concurrent callers coalesce cleanly and all observe a valid chain.
+      const burst = await Promise.all([verify(), verify(), verify()]);
+      for (const res of burst) {
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ valid: true, brokenAtSeqId: null });
+      }
+
+      // Tamper immediately after priming the valid cache.
+      await admin.query(
+        "ALTER TABLE audit.audit_events DISABLE TRIGGER audit_events_no_modify",
+      );
+      await admin.query(
+        `UPDATE audit.audit_events SET sanitized_args = '{"tampered": true}'::jsonb WHERE seq_id = $1`,
+        [probe.seqId],
+      );
+      await admin.query(
+        "ALTER TABLE audit.audit_events ENABLE TRIGGER audit_events_no_modify",
+      );
+
+      // Inside TTL: the cached valid verdict is still served.
+      const withinTtl = await verify();
+      expect(withinTtl.body).toMatchObject({ valid: true });
+
+      // Wait past TTL: now the fresh scan detects the tamper.
+      await new Promise((resolve) => setTimeout(resolve, cacheMs + 50));
+      const failed = await verify();
+      expect(failed.body).toMatchObject({
+        valid: false,
+        brokenAtSeqId: probe.seqId,
+      });
+
+      // Restore the row immediately; because failures are NEVER cached, the
+      // very next call must return valid: true without waiting for TTL.
+      await admin.query(
+        "ALTER TABLE audit.audit_events DISABLE TRIGGER audit_events_no_modify",
+      );
+      await admin.query(
+        "UPDATE audit.audit_events SET sanitized_args = $2::jsonb WHERE seq_id = $1",
+        [probe.seqId, JSON.stringify(original.sanitized_args)],
+      );
+      await admin.query(
+        "ALTER TABLE audit.audit_events ENABLE TRIGGER audit_events_no_modify",
+      );
+
+      const recovered = await verify();
+      expect(recovered.body).toMatchObject({
+        valid: true,
+        brokenAtSeqId: null,
+      });
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
 });

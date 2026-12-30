@@ -149,8 +149,13 @@ export function createAuditRouter(options: AuditRouterOptions): Router {
       return inFlight;
     }
     const scan = verifyAuditChain(options.pool).then((value) => {
-      if (verifyCacheTtlMs > 0) {
+      // PROTOCOL.md: "a failed verification is never cached." Only a valid
+      // verdict is cached; a failed scan clears any stale entry so a restored
+      // chain is observed immediately instead of after the TTL.
+      if (verifyCacheTtlMs > 0 && value.valid) {
         cached = { value, expiresAt: Date.now() + verifyCacheTtlMs };
+      } else if (!value.valid) {
+        cached = null;
       }
       return value;
     });
