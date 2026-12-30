@@ -21,7 +21,7 @@
  *   BENCH_TOKEN_TTL_SECONDS   access-token lifetime (default 1800)
  *   VALKEY_URL                when set, the server enforces the Valkey
  *                             rate-limit fence (guarded runs); capacity is
- *                             RATE_LIMIT_MAX (default 5000) per
+ *                             RATE_LIMIT_MAX (default 50000) per
  *                             RATE_LIMIT_WINDOW_SECONDS (default 60)
  *
  * The printed access token is an ephemeral credential for a loopback-only
@@ -85,7 +85,7 @@ async function main() {
   const port = Number(process.env.BENCH_PORT ?? "3000");
   const tokenTtlSeconds = Number(process.env.BENCH_TOKEN_TTL_SECONDS ?? "1800");
   const valkeyUrl = process.env.VALKEY_URL;
-  const rateLimitMax = Number(process.env.RATE_LIMIT_MAX ?? "5000");
+  const rateLimitMax = Number(process.env.RATE_LIMIT_MAX ?? "50000");
   const rateLimitWindowSeconds = Number(
     process.env.RATE_LIMIT_WINDOW_SECONDS ?? "60",
   );
@@ -140,8 +140,9 @@ async function main() {
       await close();
     };
 
-    // The driver token: read+write scopes so both k6 scenarios can run; the
-    // tenant is the seeded demo tenant A. Ephemeral, see the header comment.
+    // The driver token: read scope (`mcp:read`, issuer default) covers both
+    // k6 scenarios (`tools/list` and `get_server_status`); the tenant is the
+    // seeded demo tenant A. Ephemeral, see the header comment.
     const token = await issuer.sign(
       { sub: "bench-driver", tenant_id: seed.DEMO_TENANT_A },
       resourceUrl,

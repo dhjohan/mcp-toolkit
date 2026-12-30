@@ -32,6 +32,8 @@
  *   DURATION    load duration (default 30s)
  *   VUS         pre-allocated VUs (default 50)
  *   MAX_VUS     upper VU bound (default 200)
+ *   CHECK_BODY  set to "1" during preflight smoke checks to keep response
+ *               bodies and verify there is no JSON-RPC or tool error
  */
 
 import http from "k6/http";
@@ -44,6 +46,7 @@ const RATE = Number(__ENV.RATE || 200);
 const DURATION = __ENV.DURATION || "30s";
 const VUS = Number(__ENV.VUS || 50);
 const MAX_VUS = Number(__ENV.MAX_VUS || 200);
+const CHECK_BODY = __ENV.CHECK_BODY === "1";
 
 if (SCENARIO !== "guardrails" && SCENARIO !== "end-to-end") {
   throw new Error(
@@ -74,7 +77,7 @@ export const options = {
   // Reporting only: thresholds are a follow-up decision once real numbers
   // exist. This file must never imply a pass/fail gate that was never run.
   thresholds: {},
-  discardResponseBodies: true,
+  discardResponseBodies: !CHECK_BODY,
 };
 
 let nextId = 0;
@@ -115,19 +118,36 @@ export default function () {
   let response;
   if (SCENARIO === "guardrails") {
     // Discovery is authenticated and rate-limited but touches no database.
-    response = http.post(
-      `${BASE_URL}/mcp`,
-      envelope("tools/list", {}),
-      headers("tools/list"),
-    );
+    response = http.post(`${BASE_URL}/mcp`, envelope("tools/list", {}), {
+      headers: headers("tools/list"),
+    });
   } else {
     // end-to-end: every call appends an audit row in its own tenant
     // transaction, so this scenario includes the PostgreSQL audit write.
     response = http.post(
       `${BASE_URL}/mcp`,
       envelope("tools/call", { name: "get_server_status", arguments: {} }),
-      headers("tools/call", "get_server_status"),
+      { headers: headers("tools/call", "get_server_status") },
     );
   }
-  check(response, { "status is 200": (r) => r.status === 200 });
+
+  const checks = { "status is 200": (r) => r.status === 200 };
+  if (CHECK_BODY) {
+    checks["no json-rpc or tool error"] = (r) => {
+      if (typeof r.body !== "string") {
+        return false;
+      }
+      try {
+        const parsed = JSON.parse(r.body);
+        return (
+          parsed.error === undefined &&
+          parsed.result !== undefined &&
+          parsed.result.isError !== true
+        );
+      } catch {
+        return false;
+      }
+    };
+  }
+  check(response, checks);
 }
