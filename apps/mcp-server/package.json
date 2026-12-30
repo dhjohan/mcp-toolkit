@@ -11,7 +11,8 @@
     "db:migrate": "node dist/db/migrate.js",
     "db:seed": "node dist/db/seed.js",
     "db:setup": "node scripts/db-setup.mjs",
-    "demo": "node scripts/demo.mjs"
+    "demo": "node scripts/demo.mjs",
+    "bench:harness": "node scripts/bench-harness.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "2.0.3",

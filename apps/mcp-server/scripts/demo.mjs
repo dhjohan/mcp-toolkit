@@ -25,10 +25,9 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { startIssuer } from "./local-issuer.mjs";
 
 const DEFAULT_APP_URL = "postgres://mcp_app@127.0.0.1:5432/mcp_guard";
 
@@ -80,68 +79,6 @@ async function loadDist(specifier) {
     }
     throw error;
   }
-}
-
-/**
- * Ephemeral issuer: an in-memory RS256 keypair plus a loopback JWKS endpoint,
- * mirroring test/helpers/oidc.ts without any test dependencies.
- */
-async function startIssuer() {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
-  const publicJwk = {
-    ...(await exportJWK(publicKey)),
-    kid: "demo-rs",
-    alg: "RS256",
-    use: "sig",
-  };
-  const jwksDocument = { keys: [publicJwk] };
-
-  const httpServer = createServer((request, response) => {
-    const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-    if (
-      request.method === "GET" &&
-      (pathname === "/.well-known/jwks.json" ||
-        pathname.endsWith("/protocol/openid-connect/certs"))
-    ) {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify(jwksDocument));
-      return;
-    }
-    response.writeHead(404, { "content-type": "application/json" });
-    response.end(JSON.stringify({ error: "not_found" }));
-  });
-  await new Promise((resolve, reject) => {
-    httpServer.once("error", reject);
-    httpServer.listen(0, "127.0.0.1", resolve);
-  });
-  const { port } = httpServer.address();
-  const issuer = `http://127.0.0.1:${port}/realms/demo`;
-
-  const sign = async (claims, audience) => {
-    const now = Math.floor(Date.now() / 1000);
-    return new SignJWT({
-      azp: claims.sub,
-      scope: "mcp:read",
-      tenant_id: "unset",
-      iss: issuer,
-      aud: audience,
-      iat: now,
-      exp: now + 600,
-      ...claims,
-    })
-      .setProtectedHeader({ alg: "RS256", kid: "demo-rs", typ: "JWT" })
-      .sign(privateKey);
-  };
-
-  return {
-    issuer,
-    jwksUri: `${issuer}/protocol/openid-connect/certs`,
-    sign,
-    close: () =>
-      new Promise((resolve, reject) => {
-        httpServer.close((error) => (error ? reject(error) : resolve()));
-      }),
-  };
 }
 
 /** Grabs a free loopback port so every printed URL is real and reachable. */
