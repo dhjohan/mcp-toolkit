@@ -1,6 +1,6 @@
 # MCP Guard — Implementation Plan
 
-**Status:** Living document. **Last updated:** 2026-12-25
+**Status:** Living document. **Last updated:** 2026-12-30
 **Review record:** [PLAN_REVIEW.md](PLAN_REVIEW.md) — the 2026-12-18 review of the original proposal. This document is the canonical plan; PLAN_REVIEW.md is kept as the historical review it came from.
 **Architecture reference:** [../ARCHITECTURE.md](../ARCHITECTURE.md)
 
@@ -201,11 +201,20 @@ logic — and `/api/audit/head` was added so an off-system witness can detect
 tail truncation. Tamper-evident, not superuser-proof; signed chain-head
 checkpoints remain a considered, unbuilt enhancement.
 
-### Step 8 — Hardening and packaging ⬜
+### Step 8 — Hardening and packaging 🔶
 
-Testcontainers-based integration tests, k6 benchmarks (baseline and guarded
-p50/p95/p99, machine/runtime details, exact command and dataset), CI gates,
-Trivy, ADRs, benchmark report, runnable demo. No unmeasured p95 claims.
+Hardening and packaging slices merged in order, one PR each: the audit
+verify-cache contract fix (✅ PR #30, `8105135`), the architecture decision
+records (✅ PR #31, `71d6292`), the runnable local demo with database
+provisioning scripts (✅ PR #32, `6f1eaf5`), and the k6 benchmark harness,
+driver, machine/runtime collector, and report template (✅ PR #33, `2a2a808`).
+The closeout slice reconciles README, ARCHITECTURE, PROTOCOL, PLAN, and
+AGENTS with that state.
+
+🔶 Remaining: the k6 benchmark run itself. `k6: NOT RUN (binary not installed)`
+at packaging time, so `docs/BENCHMARKS.md` carries `NOT RUN` cells and this
+step is deliberately not ✅. ADRs, demo, harness, and doc sync complete; k6
+benchmark run pending local k6 execution. No unmeasured p95 claims.
 
 Benchmarks report two numbers separately at the target load: in-process +
 Valkey guardrail overhead vs. full end-to-end latency including the Postgres

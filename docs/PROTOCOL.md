@@ -12,8 +12,10 @@ and invocation are gated on scopes (see Scopes). When a rate-limit backend is
 configured, authenticated POSTs are also throttled per verified user (see
 Rate limiting). Tool output is stripped of invisible format controls,
 redacted, and free text is framed as untrusted data (see Tool output
-sanitization). It is not yet a complete authorization boundary — there is no
-mutation path or approval flow — and it must not be exposed beyond loopback.
+sanitization). Mutations exist only through the approval-gated write path (see
+Write path): a tool call never mutates data directly, and approval decisions
+require a separate principal with `mcp:approve`. It is not yet a complete
+authorization boundary and it must not be exposed beyond loopback.
 
 ## Endpoint
 
@@ -230,7 +232,7 @@ invocation of a tool whose scope is missing is refused with
 `resource_metadata` URL. That gate runs after bearer authentication and before
 dispatch.
 
-## Write path (Step 6, in progress)
+## Write path (Step 6)
 
 `update_project_status` is registered only when `DATABASE_URL` is set and the caller holds `mcp:write`. It never mutates data directly:
 
@@ -316,7 +318,7 @@ Tenant scoping is mandatory: event queries are pinned to the verified principal'
 
 ## Not supported (by design)
 
-- Ed25519 approval tokens for non-MRTR clients (Step 6, in progress)
+- Ed25519 approval tokens for non-MRTR clients (Step 6, deferred by owner decision; see `docs/adr/0006`)
 - HTTP SSE server-initiated streams (`GET /mcp`) beyond the `405` answer
 - Deprecated HTTP+SSE transport
 - `Mcp-Session-Id` session management
