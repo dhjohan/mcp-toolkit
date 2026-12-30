@@ -1,8 +1,10 @@
 # MCP Guard — Architecture
 
-**Last updated:** 2026-12-25 · **Status:** Steps 1–7 merged to `main` (Step 6
-complete except the deferred Ed25519 fallback); Step 8 pending · **Binding
-rules:** [AGENTS.md](AGENTS.md)
+**Last updated:** 2026-12-30 · **Status:** Steps 1–7 merged to `main` (Step 6
+complete except the deferred Ed25519 fallback); Step 8 hardening and packaging
+merged except the k6 benchmark run itself (`k6: NOT RUN` — binary not
+installed; ADRs, local demo, benchmark harness, and doc sync are in) ·
+**Binding rules:** [AGENTS.md](AGENTS.md)
 
 This document describes the system as it exists today, plus explicitly marked
 planned elements. Where the two differ, the present tense refers to what is in
@@ -18,9 +20,10 @@ redaction, audit events, and correlation IDs (Step 5), Valkey-backed rate
 limiting (Step 5b), a HITL write path with dry-run proposals, MRTR approval,
 and verified exactly-once execution (Step 6), and a durable, hash-chained
 audit ledger with a verification/query API and a minimal console (Step 7). It
-is **not** a production authorization boundary yet: it binds to loopback only,
-and Step 8 (hardening and packaging: benchmarks, ADRs, demo) of
-[docs/PLAN.md](docs/PLAN.md) is pending.
+is **not** a production authorization boundary yet: it binds to loopback only.
+Step 8 hardening and packaging (verify-cache fix, ADRs, local demo, benchmark
+harness, doc sync) of [docs/PLAN.md](docs/PLAN.md) has landed; the k6 benchmark
+run itself is still pending (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ## 2. Tech stack (exact versions)
 
@@ -63,12 +66,17 @@ contract.
 ├── pnpm-lock.yaml          # Lockfile — authoritative for exact versions
 ├── tsconfig.base.json      # Shared strict TS config (NodeNext, ES2022)
 ├── eslint.config.mjs       # Flat ESLint config
-├── docker-compose.yml      # Local dev PostgreSQL (trust auth, local only)
+├── docker-compose.yml      # Local dev PostgreSQL + Valkey (trust auth, local only)
 ├── .github/workflows/ci.yml# CI: verify matrix, actionlint, gitleaks, Trivy, dependency review
+├── benchmarks/
+│   ├── k6/mcp-bench.js     # k6 load driver (guardrails vs end-to-end scenarios)
+│   └── collect-env.mjs     # Machine/runtime details for benchmark reports
 ├── docs/
 │   ├── PLAN.md             # Canonical implementation plan (living)
 │   ├── PLAN_REVIEW.md      # 2026-12-18 review record (historical)
-│   └── PROTOCOL.md         # Wire contract — must change with wire behavior
+│   ├── PROTOCOL.md         # Wire contract — must change with wire behavior
+│   ├── BENCHMARKS.md       # Benchmark procedure + report (NOT RUN until a real k6 run)
+│   └── adr/                # Architecture decision records (Step 8)
 ├── tests/
 │   └── repo-hygiene.test.mjs  # Governance-file and hygiene assertions (node --test)
 └── apps/mcp-server/
@@ -77,7 +85,13 @@ contract.
     ├── migrations/         # Numbered .sql schema migrations (applied by db:migrate)
     │   ├── 0001_init.sql   # tenants, projects (RLS)
     │   ├── 0002_proposals.sql # proposals, execution_receipts (state machine, receipts)
-    │   └── 0003_audit_ledger.sql # audit schema: append-only hash-chained audit_events
+    │   ├── 0003_audit_ledger.sql # audit schema: append-only hash-chained audit_events
+    │   └── 0004_integrity_hardening.sql # chain triggers, separation-of-duties CHECK
+    ├── scripts/            # Local tooling (.mjs; imports built dist/ output)
+    │   ├── db-setup.mjs    # Migrations + restricted mcp_app role + seed (db:setup)
+    │   ├── demo.mjs        # Scripted end-to-end security demo (demo)
+    │   ├── local-issuer.mjs# Ephemeral in-memory RS256 issuer shared by demo/bench
+    │   └── bench-harness.mjs # Benchmark harness: provisions DB, boots server (bench:harness)
     ├── src/
     │   ├── index.ts        # Entrypoint: loadConfig → createApp → listen (SIGINT/SIGTERM close)
     │   ├── app.ts          # Express wiring: /healthz, metadata, bearer walls, /mcp, /approve, /api/audit, /console
@@ -367,8 +381,8 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 - The audit hash chain is tamper-evident, not tamper-proof against a database superuser (who can disable triggers and rewrite rows); `GET /api/audit/head` lets an off-system witness detect tail truncation, and signed chain-head checkpoints remain a considered, unbuilt enhancement.
 - The audit console is a minimal debugging surface (read-only, GET-only, sessionStorage bearer token); it has no approve/reject logic — approvals stay at the `/approve/:proposalId` endpoint.
 - Database integration tests (`test/db.test.ts`) require a Docker daemon; they are skipped where Docker is unavailable (e.g. a Windows box without Docker Desktop) and run for real in CI.
-- `pnpm audit` reports four **moderate** advisories in the dev-only `testcontainers` tree (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver`). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
-- Steps 1–7 are merged to `main`; the per-step PR mapping lives in the `docs/PLAN.md` step headings. Open items: the deferred Ed25519 approval fallback (Step 6) and Step 8 hardening/packaging.
+- `pnpm audit` reports a small number of **moderate** advisories (five at the time of writing) in the dev-only `testcontainers` tree (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver`). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
+- Steps 1–7 are merged to `main`; the per-step PR mapping lives in the `docs/PLAN.md` step headings. Open items: the deferred Ed25519 approval fallback (Step 6) and the k6 benchmark run itself (Step 8 tooling is merged; the run is pending a machine with k6 installed — see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ## 10. Verification
 
