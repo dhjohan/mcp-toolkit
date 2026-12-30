@@ -1,7 +1,8 @@
 /**
  * One-shot local development database provisioning for MCP Guard.
  *
- * Prepares the `docker compose up -d postgres` instance for the demo:
+ * Prepares the `docker compose up -d postgres` instance for the demo and the
+ * benchmark harness:
  *
  *   1. Applies every migration (idempotent, checksum-verified).
  *   2. Creates the restricted `mcp_app` role with the same grants the test
@@ -13,10 +14,14 @@
  * compose postgres (trust auth, loopback only, no password). The script never
  * reads or prints credentials; the default URL contains none.
  *
- * Usage (build first so the dist/ imports exist):
+ * CLI usage (build first so the dist/ imports exist):
  *   npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server build
  *   npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server db:setup
+ *
+ * The exported `provisionDatabase` is reused by `bench-harness.mjs`.
  */
+
+import { pathToFileURL } from "node:url";
 
 import { Pool } from "pg";
 
@@ -40,9 +45,6 @@ const APP_ROLE_GRANTS = [
   "GRANT INSERT, SELECT ON audit.audit_events TO mcp_app",
 ];
 
-const note = (message) => process.stdout.write(`${message}\n`);
-const event = (payload) => process.stderr.write(`${JSON.stringify(payload)}\n`);
-
 /** Loads a built module, or explains the missing build step. */
 async function loadDist(specifier) {
   try {
@@ -62,20 +64,6 @@ async function loadDist(specifier) {
   }
 }
 
-function fail(message, error) {
-  process.stderr.write(
-    `${JSON.stringify({
-      event: "db_setup_error",
-      message,
-      name: error instanceof Error ? error.name : "unknown",
-    })}\n`,
-  );
-  process.stderr.write(
-    `${message}\nIs the local stack running? Try: docker compose up -d postgres\n`,
-  );
-  process.exitCode = 1;
-}
-
 /** `CREATE ROLE` is not idempotent; guard it instead of failing on re-runs. */
 async function ensureAppRole(pool) {
   await pool.query(`DO $$
@@ -87,12 +75,22 @@ END
 $$`);
 }
 
-async function main() {
+/**
+ * Provisions the local development database: migrations, the restricted
+ * application role, and the synthetic demo data. Idempotent.
+ *
+ * @param {{ adminUrl?: string, note?: (message: string) => void }} options
+ * @returns {Promise<{ appRole: string, migrationsApplied: number, tenants: string[] }>}
+ */
+export async function provisionDatabase(options = {}) {
+  const note =
+    options.note ?? ((message) => process.stdout.write(`${message}\n`));
   const [{ runMigrations }, seed] = await Promise.all([
     loadDist("../dist/db/migrate.js"),
     loadDist("../dist/db/seed.js"),
   ]);
-  const adminUrl = process.env.DATABASE_URL ?? DEFAULT_ADMIN_URL;
+  const adminUrl =
+    options.adminUrl ?? process.env.DATABASE_URL ?? DEFAULT_ADMIN_URL;
   const pool = new Pool({ connectionString: adminUrl });
   try {
     note("Applying migrations...");
@@ -119,23 +117,53 @@ async function main() {
     note("Seeding synthetic demo tenants and projects (idempotent)...");
     await seed.seedDemoData(pool);
 
-    event({
-      event: "db_setup",
-      database: "configured",
+    return {
       appRole: APP_ROLE,
       migrationsApplied: applied.length,
       tenants: [seed.DEMO_TENANT_A, seed.DEMO_TENANT_B],
-    });
-    note(
-      "Database ready. Next: npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server demo",
-    );
+    };
   } finally {
     await pool.end();
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  fail(error instanceof Error ? error.message : "Database setup failed", error);
+function fail(message, error) {
+  process.stderr.write(
+    `${JSON.stringify({
+      event: "db_setup_error",
+      message,
+      name: error instanceof Error ? error.name : "unknown",
+    })}\n`,
+  );
+  process.stderr.write(
+    `${message}\nIs the local stack running? Try: docker compose up -d postgres\n`,
+  );
+  process.exitCode = 1;
+}
+
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (invokedDirectly) {
+  try {
+    const result = await provisionDatabase();
+    process.stderr.write(
+      `${JSON.stringify({
+        event: "db_setup",
+        database: "configured",
+        appRole: result.appRole,
+        migrationsApplied: result.migrationsApplied,
+        tenants: result.tenants,
+      })}\n`,
+    );
+    process.stdout.write(
+      "Database ready. Next: npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server demo\n",
+    );
+  } catch (error) {
+    fail(
+      error instanceof Error ? error.message : "Database setup failed",
+      error,
+    );
+  }
 }

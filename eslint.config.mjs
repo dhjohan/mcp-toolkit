@@ -31,4 +31,14 @@ export default [
       ],
     },
   },
+  {
+    // k6 scripts run inside the k6 runtime, not Node: `__ENV` is the driver's
+    // configuration surface (see benchmarks/k6/mcp-bench.js).
+    files: ["benchmarks/k6/**/*.js"],
+    languageOptions: {
+      globals: {
+        __ENV: "readonly",
+      },
+    },
+  },
 ];
