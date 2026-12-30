@@ -19,7 +19,7 @@ well-tested, benchmarked, publicly documented portfolio piece.
 - Authorization enforced at both discovery/filtering time and invocation time.
 - PostgreSQL is authoritative for proposal state and execution receipts; Valkey is an accelerator/fence only.
 - Human-approval credentials never enter model context. MRTR `requestState` is attacker-controlled: integrity-protected (HMAC/AEAD), bound to principal, tenant, proposal, and canonical argument hash, and short-lived. Approval URLs never contain credentials.
-- One-time execution is decided by PostgreSQL state transitions and receipts; Valkey `GETDEL` is a fence/accelerator only, never the correctness boundary.
+- One-time execution is decided by PostgreSQL state transitions and receipts; the Valkey `GETDEL` nonce fence is explicitly omitted (ADR 0002), never the correctness boundary.
 - Redaction of secrets/PII happens before any output reaches a model or a log.
 - Audit implementation details stay append-only and tamper-evident.
 - The HTTP server binds to `127.0.0.1` until the OAuth resource-server milestone is merged and reviewed.
@@ -126,21 +126,24 @@ roll back. Persist the proposal (UUIDv7, `TTL = 300s`, blast radius, nonce,
   the approver mints an Ed25519 `approvalToken` bound to
   `(proposalId, requester, tenant, toolName, canonicalArgsHash, nonce, exp)` for
   copy/paste clients only.
-- Approval endpoint requires the `ops_approver` role, matching `tenant_id`, and
+- Approval endpoint requires the `mcp:approve` scope, matching `tenant_id`, and
   **separation of duties** (`approverId !== requestedByUserId`, enforced by
-  default; any demo override is loud and audited). Console `POST`s require
-  SameSite cookies plus an Origin check (CSRF). Approval URLs never carry
-  credentials.
+  default; any demo override is loud and audited). The console is a read-only
+  GET-only page (bearer token in sessionStorage, no cookies); browser-sent
+  approval POSTs require an Origin check when present (CSRF). Approval URLs
+  never carry credentials.
 
 **Phase C — verified execution:** verify HMAC/Ed25519, recompute
 `canonicalArgsHash` and require an exact match (blocks argument bait-and-switch),
 then close the TOCTOU gap: re-read locked rows, compare row versions against the
-approved preview, detect newly matching rows, and abort with `STALE_PROPOSAL` on
+approved preview, detect newly matching rows, and abort with `STALE` on
 any drift. Single-use is enforced by the PostgreSQL proposal state transition
-(`PENDING → EXECUTED` under row lock) plus an execution receipt with a unique
-`proposal_id`, inserted in the same business transaction. Valkey `GETDEL` of the
-nonce is a fence/accelerator only. A retry after proposal expiry re-proposes
-(fresh `input_required`) rather than hard-erroring.
+(`PENDING → APPROVED → EXECUTED` under row lock) plus an execution receipt
+with a unique `proposal_id`, inserted in the same business transaction. The
+Valkey `GETDEL` of the nonce is explicitly omitted (ADR 0002): PostgreSQL
+row locking and unique receipts already guarantee exactly-once execution.
+A retry after proposal expiry re-proposes (fresh `input_required`) rather
+than hard-erroring.
 
 **Scope model:** extend `scopes_supported` to `mcp:read`, `mcp:write`,
 `mcp:approve`, `mcp:audit`; under-scoped tokens get `403` with
@@ -211,7 +214,7 @@ driver, machine/runtime collector, and report template (✅ PR #33, `2a2a808`).
 The closeout slice reconciles README, ARCHITECTURE, PROTOCOL, PLAN, and
 AGENTS with that state.
 
-🔶 Remaining: the k6 benchmark run itself. `k6: NOT RUN (binary not installed)`
+🔶 Remaining: the k6 benchmark run itself. `k6: NOT RUN`
 at packaging time, so `docs/BENCHMARKS.md` carries `NOT RUN` cells and this
 step is deliberately not ✅. ADRs, demo, harness, and doc sync complete; k6
 benchmark run pending local k6 execution. No unmeasured p95 claims.

@@ -2,8 +2,8 @@
 
 **Last updated:** 2026-12-30 · **Status:** Steps 1–7 merged to `main` (Step 6
 complete except the deferred Ed25519 fallback); Step 8 hardening and packaging
-merged except the k6 benchmark run itself (`k6: NOT RUN` — binary not
-installed; ADRs, local demo, benchmark harness, and doc sync are in) ·
+merged except the k6 benchmark run itself (`k6: NOT RUN`; ADRs, local
+demo, benchmark harness, and doc sync are in) ·
 **Binding rules:** [AGENTS.md](AGENTS.md)
 
 This document describes the system as it exists today, plus explicitly marked
@@ -86,7 +86,7 @@ contract.
     │   ├── 0001_init.sql   # tenants, projects (RLS)
     │   ├── 0002_proposals.sql # proposals, execution_receipts (state machine, receipts)
     │   ├── 0003_audit_ledger.sql # audit schema: append-only hash-chained audit_events
-    │   └── 0004_integrity_hardening.sql # chain triggers, separation-of-duties CHECK
+    │   └── 0004_integrity_hardening.sql # row_version, proposal immutability, SoD CHECK, receipt TRUNCATE, audit FK
     ├── scripts/            # Local tooling (.mjs; imports built dist/ output)
     │   ├── db-setup.mjs    # Migrations + restricted mcp_app role + seed (db:setup)
     │   ├── demo.mjs        # Scripted end-to-end security demo (demo)
@@ -229,7 +229,7 @@ state and no session store. Legacy 2025-era traffic is served statelessly
 - **Audience** = `MCP_RESOURCE_URL` (RFC 8707 resource indicator); verified as
   `aud` by `jose`. **Algorithms** RS256/ES256 only; `exp` required; 60s clock tolerance.
 - **Scopes** parsed from `scope` (space-delimited) and/or `scp` array; grouped
-  into the `scopes` array on the principal. Required scope default `mcp:status`.
+  into the `scopes` array on the principal. Required scope default `mcp:read`.
 - **Tenant** from the configured claim (default `tenant_id`), non-empty string
   required; carried on `VerifiedPrincipal.tenantId`. Tools read tenant only via
   `auth/principal.ts` (`tenantFromPrincipal`) — never from arguments/headers.
@@ -337,7 +337,7 @@ Planned boundary rules (from PLAN_REVIEW, still binding):
   stale-preview detection, and receipts. Valkey may accelerate/fence (rate
   limits, short-lived MRTR state) but is **never** the correctness boundary.
 - TOCTOU close: re-read locked rows, compare IDs/row versions to the approved
-  preview, detect newly matching rows, abort `STALE_PROPOSAL` on any drift.
+  preview, detect newly matching rows, abort `STALE` on any drift.
 
 ## 7. Core invariants
 
@@ -381,7 +381,7 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 - The audit hash chain is tamper-evident, not tamper-proof against a database superuser (who can disable triggers and rewrite rows); `GET /api/audit/head` lets an off-system witness detect tail truncation, and signed chain-head checkpoints remain a considered, unbuilt enhancement.
 - The audit console is a minimal debugging surface (read-only, GET-only, sessionStorage bearer token); it has no approve/reject logic — approvals stay at the `/approve/:proposalId` endpoint.
 - Database integration tests (`test/db.test.ts`) require a Docker daemon; they are skipped where Docker is unavailable (e.g. a Windows box without Docker Desktop) and run for real in CI.
-- `pnpm audit` reports a small number of **moderate** advisories (five at the time of writing) in the dev-only `testcontainers` tree (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver`). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
+- `pnpm audit` reports a small number of **moderate** advisories (five at the time of writing) across dev-only tooling (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver` in the `testcontainers` tree, and `minimatch` via the root `eslint` tree). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
 - Steps 1–7 are merged to `main`; the per-step PR mapping lives in the `docs/PLAN.md` step headings. Open items: the deferred Ed25519 approval fallback (Step 6) and the k6 benchmark run itself (Step 8 tooling is merged; the run is pending a machine with k6 installed — see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ## 10. Verification
