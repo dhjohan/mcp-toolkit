@@ -13,16 +13,16 @@ rules from that plan:
 
 ## Status
 
-**`k6: NOT RUN`** — the harness, driver, and procedure
-are in place, but no measured run has happened yet, so every result cell below
-is `NOT RUN`. Do not cite, quote, or imply any number from this file until a
-real run fills it in.
+**`k6: RUN`** — a real measurement run completed (k6 v2.4.0; see Environment).
+Every number in the Results tables below came from the k6 summary output of
+the procedure above; nothing is estimated, interpolated, or carried over from
+an earlier draft.
 
 ## Environment
 
 Collected with `node benchmarks/collect-env.mjs` (commit
-`6f1eaf53fed1569e48bc444d2d563e45006aed41`, branch `feat/step-8-benchmarks`,
-collected during PR #33).
+`73abf89df24ae396e9e0f089eb88552dd1b43161`, branch
+`docs/step-8-benchmark-results`, clean tree).
 
 | Item            | Value                                          |
 | --------------- | ---------------------------------------------- |
@@ -34,7 +34,7 @@ collected during PR #33).
 | Docker          | 29.10.2 (compose 5.8.1)                        |
 | Images          | `postgres:16-alpine`, `valkey/valkey:8-alpine` |
 | MCP SDK         | `@modelcontextprotocol/server` 2.6.0           |
-| k6              | NOT AVAILABLE                                  |
+| k6              | 2.4.0                                          |
 
 Re-run `node benchmarks/collect-env.mjs` with every future report and replace
 this table; numbers are only comparable against the environment they were
@@ -155,37 +155,43 @@ node benchmarks/collect-env.mjs
 
 ## Results
 
-Fill every cell from a real k6 summary output, per scenario, at the stated
-load. Cells stay `NOT RUN` until then.
+All runs used k6 v2.4.0 on the environment above, against the built server on
+`127.0.0.1:3000` with the seeded demo dataset. Each pass was preceded by a
+`CHECK_BODY=1` preflight that passed with 100% checks and zero JSON-RPC or
+tool errors. `DURATION` was 30s per pass.
 
 ### Scenario A — guardrails (`tools/list`, no database)
 
-| Metric                | Value   |
-| --------------------- | ------- |
-| k6 version            | NOT RUN |
-| Target load (RATE)    | NOT RUN |
-| Achieved rate (req/s) | NOT RUN |
-| http_req_duration p50 | NOT RUN |
-| http_req_duration p95 | NOT RUN |
-| http_req_duration p99 | NOT RUN |
-| http_req_failed       | NOT RUN |
-| checks (200)          | NOT RUN |
+| Metric                | Unguarded baseline | Guarded baseline | Target load      |
+| --------------------- | ------------------ | ---------------- | ---------------- |
+| Valkey fence          | off                | on               | on               |
+| Target load (RATE)    | 200                | 200              | 500              |
+| Achieved rate (req/s) | 196.05             | 198.42           | 316.65           |
+| http_req_duration p50 | 1.25 ms            | 5.59 ms          | 336.56 ms        |
+| http_req_duration p95 | 11.96 ms           | 67.46 ms         | 1.09 s           |
+| http_req_duration p99 | 284.75 ms          | 177.16 ms        | 1.22 s           |
+| http_req_failed       | 0.00%              | 0.00%            | 0.00%            |
+| checks (200)          | 100% (5947/5947)   | 100% (5971/5971) | 100% (9752/9752) |
+| dropped iterations    | 56                 | 30               | 5299             |
 
 ### Scenario B — end-to-end (`get_server_status`, includes PostgreSQL audit write)
 
-| Metric                | Value   |
-| --------------------- | ------- |
-| k6 version            | NOT RUN |
-| Target load (RATE)    | NOT RUN |
-| Achieved rate (req/s) | NOT RUN |
-| http_req_duration p50 | NOT RUN |
-| http_req_duration p95 | NOT RUN |
-| http_req_duration p99 | NOT RUN |
-| http_req_failed       | NOT RUN |
-| checks (200)          | NOT RUN |
+| Metric                | Value            |
+| --------------------- | ---------------- |
+| Target load (RATE)    | 200              |
+| Achieved rate (req/s) | 78.69            |
+| http_req_duration p50 | 2.39 s           |
+| http_req_duration p95 | 3.69 s           |
+| http_req_duration p99 | 3.82 s           |
+| http_req_failed       | 0.00%            |
+| checks (200)          | 100% (2516/2516) |
+| dropped iterations    | 3485             |
 
-The difference between B and A at the same load is the marginal cost of the
-durable audit write; report it as such, never as an absolute claim.
+The difference between B and A at the same guarded load (RATE=200) is the
+marginal cost of the durable audit write: end-to-end p50 is 2.39 s versus
+5.59 ms for guardrails, and the achieved rate drops from 198.42 req/s to
+78.69 req/s. Report this as the cost of the audit write, never as an absolute
+throughput claim.
 
 ## Interpretation notes
 
@@ -196,6 +202,13 @@ durable audit write; report it as such, never as an absolute claim.
   errors are meaningless.
 - Rate-limit denials (429) fail `checks` loudly by design; a run with 429s is
   a misconfigured fence (capacity below the driver rate), not a result.
+- Dropped iterations mean the constant-arrival-rate executor could not start
+  new iterations because every VU was busy: the service could not keep up with
+  the target rate. They are not errors — `checks` stays at 100% and
+  `http_req_failed` at 0% — but a high dropped-iteration count with an achieved
+  rate well below the target is the signal that the target load exceeds what
+  the system sustains on this hardware. That is exactly what Scenario B (the
+  durable audit write) and the RATE=500 target-load pass show.
 - Thresholds (pass/fail criteria) are deliberately absent from
   `benchmarks/k6/mcp-bench.js`; decide them from the first real measurements,
   then encode them in a separately reviewed change.
