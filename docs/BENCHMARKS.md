@@ -193,6 +193,42 @@ marginal cost of the durable audit write: end-to-end p50 is 2.39 s versus
 78.69 req/s. Report this as the cost of the audit write, never as an absolute
 throughput claim.
 
+Why Scenario B's p50 is 2.39 s rather than a normal single-call latency: the
+benchmark uses the constant-arrival-rate executor with `MAX_VUS=200`. At
+saturation, queueing dominates, not service time — by Little's law
+(`W = L / λ`), with ~200 requests in flight and a sustained 78.69 req/s, the
+expected wait is ~2.54 s (measured `p50 2.39 s`, consistent). This is a
+queueing hypothesis at saturation, not a direct measurement of the lock hold
+time; treat it as an explanation of the ceiling shape, never as a claim about
+single-call latency.
+
+To measure single-call latency without saturation, set the rate well below
+the observed ceiling, for example:
+
+```bash
+k6 run -e BASE_URL=http://127.0.0.1:3000 -e TOKEN=<token> \
+  -e SCENARIO=end-to-end -e RATE=50 -e DURATION=30s \
+  -e ENABLE_THRESHOLDS=1 benchmarks/k6/mcp-bench.js
+```
+
+A guarded re-measurement of the same scenarios (same environment, k6
+v2.4.0) produced:
+
+- Scenario A at `RATE=200`: 6000 requests, 199.99 req/s, med 2.34 ms,
+  p95 5.35 ms, 100% checks, 0% http_req_failed.
+- Scenario B at `RATE=200`: 5163 requests, 166.89 req/s, med 992.67 ms,
+  p95 1.51 s, 837 dropped iterations, 100% checks, 0% http_req_failed.
+
+The Scenario B achieved rate (166.89 req/s) is much higher than the
+unguarded baseline table above (78.69 req/s); the baseline table is kept
+unchanged and this re-measurement is recorded as a new measurement.
+
+The opt-in thresholds were validated with `ENABLE_THRESHOLDS=1`: the
+guardrails budgets (p50 < 25 ms / p95 < 150 ms) passed at `RATE=200`
+(med 3 ms, p95 9.21 ms, 100% checks, 0% http_req_failed), and the
+end-to-end budgets (p50 < 150 ms / p95 < 500 ms) passed at `RATE=50`
+(med 11.53 ms, p95 21.99 ms, 100% checks, 0% http_req_failed).
+
 ## Interpretation notes
 
 - Run A and B back to back on an otherwise idle machine; report both
@@ -209,6 +245,9 @@ throughput claim.
   rate well below the target is the signal that the target load exceeds what
   the system sustains on this hardware. That is exactly what Scenario B (the
   durable audit write) and the RATE=500 target-load pass show.
-- Thresholds (pass/fail criteria) are deliberately absent from
-  `benchmarks/k6/mcp-bench.js`; decide them from the first real measurements,
-  then encode them in a separately reviewed change.
+- Thresholds are opt-in in `benchmarks/k6/mcp-bench.js`: pass
+  `ENABLE_THRESHOLDS=1` to enforce two hard gates (`http_req_failed == 0`,
+  `checks == 1`) plus scenario-specific latency budgets (guardrails
+  p50 < 25 ms / p95 < 150 ms; end-to-end p50 < 150 ms / p95 < 500 ms).
+  Leave unset during saturation-discovery runs such as RATE=500 — there is
+  no meaningful latency budget there, and the driver is then report-only.

@@ -175,9 +175,6 @@ export type AppendedAuditEvent = {
   rowHash: string;
 };
 
-type NextIdRow = { next_id: string };
-type TipRow = { row_hash: string };
-
 /**
  * Appends one event to the audit chain.
  *
@@ -189,8 +186,9 @@ type TipRow = { row_hash: string };
  * constraint is the backstop if serialization is ever lost.
  *
  * Sequence of operations, all under the lock: take the lock, draw the next
- * `seq_id`, read the tip hash, compute `row_hash`, insert. The insert fails
- * (and the transaction rolls back) on any constraint violation.
+ * `seq_id` and the current tip hash in one round-trip, compute `row_hash`,
+ * insert. The insert fails (and the transaction rolls back) on any constraint
+ * violation.
  *
  * @throws any database error propagates unchanged; the caller's transaction
  *   must roll back so an unaudited operation never commits.
@@ -203,18 +201,25 @@ export async function appendAuditEvent(
     AUDIT_CHAIN_LOCK_KEY,
   ]);
 
-  const seqResult = await client.query<NextIdRow>(
-    "SELECT nextval('audit.audit_seq_id') AS next_id",
+  // Under the lock, draw the next seq_id and the current tip hash in one
+  // round-trip: the advisory lock serializes appends, so evaluation order
+  // inside this select is irrelevant. The lock itself stays its own
+  // statement — PostgreSQL gives no guarantee that a select list evaluates
+  // left to right.
+  const headResult = await client.query<{
+    next_id: string;
+    prev_hash: string | null;
+  }>(
+    `SELECT nextval('audit.audit_seq_id')::text AS next_id,
+            (SELECT row_hash FROM audit.audit_events
+              ORDER BY seq_id DESC LIMIT 1) AS prev_hash`,
   );
-  const seqId = seqResult.rows[0]?.next_id;
-  if (seqId === undefined) {
-    throw new Error("Audit sequence returned no value");
+  const head = headResult.rows[0];
+  if (!head) {
+    throw new Error("Audit head query returned no value");
   }
-
-  const tipResult = await client.query<TipRow>(
-    "SELECT row_hash FROM audit.audit_events ORDER BY seq_id DESC LIMIT 1",
-  );
-  const prevHash = tipResult.rows[0]?.row_hash ?? AUDIT_GENESIS_HASH;
+  const seqId = head.next_id;
+  const prevHash = head.prev_hash ?? AUDIT_GENESIS_HASH;
 
   const eventId = newUuidV7();
   const occurredAtUs = (BigInt(Date.now()) * 1000n).toString();

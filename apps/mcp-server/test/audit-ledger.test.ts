@@ -12,7 +12,7 @@ import {
   type AppendAuditEventInput,
   type AuditRowFields,
 } from "../src/audit/ledger.js";
-import { verifyChainRows } from "../src/audit/verify.js";
+import { verifyAuditChain, verifyChainRows } from "../src/audit/verify.js";
 import { canonicalize, CanonicalizationError } from "../src/canonical/jcs.js";
 import { createPool, withTenantTransaction } from "../src/db/pool.js";
 import {
@@ -451,6 +451,89 @@ describeWithDocker("audit ledger", () => {
       ).rejects.toThrow(/permission denied/iu);
     } finally {
       await pool.end();
+    }
+  });
+
+  it("verifies the whole chain in bounded keyset batches without loading it", async () => {
+    const admin = createPool(postgres.adminUrl);
+    try {
+      // Fresh rows make the batch walk provably multi-batch (batchSize = 2
+      // over 5 rows). Total is computed from the table, since the ledger is
+      // never empty (preflight and earlier tests append rows too).
+      const before = await admin.query<{ cnt: string }>(
+        "SELECT count(*)::int AS cnt FROM audit.audit_events",
+      );
+      const baseCount = Number(before.rows[0]?.cnt ?? 0);
+      const freshSeqs: number[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        await appendViaAppRole();
+        const tip = await chainTip(admin);
+        if (tip) {
+          freshSeqs.push(Number(tip.seq_id));
+        }
+      }
+      expect(freshSeqs).toHaveLength(5);
+
+      // Batch size 2 across >= 5 rows: valid walk, bounded memory.
+      const valid = await verifyAuditChain(admin, 2);
+      expect(valid).toEqual({
+        valid: true,
+        totalVerified: baseCount + freshSeqs.length,
+        brokenAtSeqId: null,
+      });
+
+      // Corrupt a middle appended row (simulated superuser attack) and re-
+      // verify through the same small batches: the walk stops at the exact
+      // seq_id. The hash is restored afterwards so no other test inherits
+      // the corruption.
+      const brokenSeq = freshSeqs[2];
+      if (brokenSeq === undefined) {
+        throw new Error("expected a middle appended seq_id");
+      }
+      const rowsBeforeBroken = await admin.query<{ cnt: string }>(
+        "SELECT count(*)::int AS cnt FROM audit.audit_events WHERE seq_id < $1",
+        [brokenSeq],
+      );
+      const original = await admin.query<{ row_hash: string }>(
+        "SELECT row_hash FROM audit.audit_events WHERE seq_id = $1",
+        [brokenSeq],
+      );
+      const originalHash = original.rows[0]?.row_hash;
+      if (!originalHash) {
+        throw new Error("broken row missing");
+      }
+      const disableTrigger = () =>
+        admin.query(
+          "ALTER TABLE audit.audit_events DISABLE TRIGGER audit_events_no_modify",
+        );
+      const enableTrigger = () =>
+        admin.query(
+          "ALTER TABLE audit.audit_events ENABLE TRIGGER audit_events_no_modify",
+        );
+      await disableTrigger();
+      try {
+        await admin.query(
+          "UPDATE audit.audit_events SET row_hash = $2 WHERE seq_id = $1",
+          [brokenSeq, "a".repeat(64)],
+        );
+        const tampered = await verifyAuditChain(admin, 2);
+        expect(tampered).toEqual({
+          valid: false,
+          totalVerified: Number(rowsBeforeBroken.rows[0]?.cnt ?? 0),
+          brokenAtSeqId: brokenSeq,
+        });
+      } finally {
+        await admin.query(
+          "UPDATE audit.audit_events SET row_hash = $2 WHERE seq_id = $1",
+          [brokenSeq, originalHash],
+        );
+        await enableTrigger();
+      }
+
+      // Restoring the hash also restores the link, so the walk is clean again.
+      expect(await verifyAuditChain(admin, 2)).toMatchObject({ valid: true });
+    } finally {
+      await admin.end();
     }
   });
 
