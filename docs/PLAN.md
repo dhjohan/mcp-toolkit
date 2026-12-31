@@ -119,9 +119,11 @@ roll back. Persist the proposal (UUIDv7, `TTL = 300s`, blast radius, nonce,
 
 - _MRTR-native (2026-07-28):_ respond `resultType: "input_required"` with a
   URL-mode `inputRequests` entry pointing at the approval console.
-  `requestState` is HMAC-SHA256 over `{ proposalId, userId, tenantId, canonicalArgsHash, exp }`
-  and expires quickly. Zero approval credentials enter LLM context. No caching
-  hints on `input_required` results; MRTR-retry results are never cached.
+  `requestState` is HMAC-SHA256 over `{ proposalId, toolName, canonicalArgsHash }`,
+  bound to `JSON.stringify([tenantId, userId])` with a codec TTL, so it expires
+  quickly and is rejected when echoed by a different principal. Zero approval
+  credentials enter LLM context. No caching hints on `input_required` results;
+  MRTR-retry results are never cached.
 - _Fallback (non-MRTR clients):_ structured `{ status: "APPROVAL_REQUIRED", summary, approvalUrl }`;
   the approver mints an Ed25519 `approvalToken` bound to
   `(proposalId, requester, tenant, toolName, canonicalArgsHash, nonce, exp)` for
@@ -184,10 +186,11 @@ trigger (row triggers alone do not block `TRUNCATE`).
 the tip hash (genesis `'0'.repeat(64)`), and hash canonical fields with the same
 JCS encoder used for `canonicalArgsHash`. `UNIQUE(prev_hash)` rejects forks.
 
-**Verification:** `GET /api/audit/verify` streams rows by `seq_id ASC` and
-returns `{ valid, totalVerified, brokenAtSeqId }`. Document that the chain is
-tamper-_evident_, not superuser-proof; signed chain-head checkpoints are a
-considered enhancement.
+**Verification:** `GET /api/audit/verify` reads rows by `seq_id ASC` (single
+snapshot; full-table scan unless chunked) and returns `{ valid,
+totalVerified, brokenAtSeqId }`. Document that the chain is tamper-_evident_,
+not superuser-proof; signed chain-head checkpoints are a considered
+enhancement.
 
 **Console:** approvals (diff viewer, blast radius, TTL, approve/reject) and
 audit (filterable log + "Verify Chain Integrity") views, minimal by design.

@@ -7,7 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeProjectStatusChange } from "../src/approval/execution.js";
 import { createApprovalStateCodec } from "../src/approval/state.js";
 import { createPool, withTenantTransaction } from "../src/db/pool.js";
-import { postModernMcp, startTestServer } from "./helpers/mcp-http.js";
+import {
+  postLegacyMcp,
+  postModernMcp,
+  startTestServer,
+} from "./helpers/mcp-http.js";
 import { testAuthConfig } from "./helpers/auth-fixture.js";
 import { startTestIssuer, type TestIssuer } from "./helpers/oidc.js";
 import { startPostgres, type PostgresFixture } from "./helpers/postgres.js";
@@ -794,6 +798,99 @@ describeWithDocker("approval endpoint", () => {
         "approved",
         "allowed",
       ]);
+    } finally {
+      await admin.end();
+      await server.close();
+    }
+  });
+
+  it("returns APPROVAL_REQUIRED with no credential for legacy clients", async () => {
+    const server = await startTestServer({
+      auth: testAuthConfig(issuer),
+      databaseUrl: postgres.appUrl,
+    });
+    const admin = createPool(postgres.adminUrl);
+    try {
+      // A dedicated row keeps this test independent of others that mutate the
+      // seeded projects.
+      const created = await admin.query<{ id: string }>(
+        `INSERT INTO projects (tenant_id, name, status)
+         VALUES ($1, 'Legacy Demo', 'active') RETURNING id`,
+        [postgres.tenantA],
+      );
+      const projectId = created.rows[0]?.id;
+      if (!projectId) {
+        throw new Error("Project insert returned no id");
+      }
+
+      const requester = await issuer.sign({
+        tenant_id: postgres.tenantA,
+        sub: "requester-1",
+        scope: "mcp:read mcp:write",
+      });
+      // Legacy request: no modern `_meta` envelope, so the server takes the
+      // non-MRTR branch and answers with structured APPROVAL_REQUIRED.
+      const legacy = await postLegacyMcp<{
+        isError?: boolean;
+        structuredContent?: Record<string, unknown>;
+      }>(
+        server.baseUrl,
+        "tools/call",
+        {
+          name: "update_project_status",
+          arguments: { projectId, status: "archived" },
+        },
+        { token: requester },
+      );
+
+      expect(legacy.body.error).toBeUndefined();
+      expect(legacy.body.result?.isError).toBeFalsy();
+      const structured = legacy.body.result?.structuredContent ?? {};
+      expect(structured.status).toBe("APPROVAL_REQUIRED");
+      expect(structured.proposalId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(structured.expiresAt).toBeTypeOf("string");
+      // The approval URL derives from the configured resource URL (the test
+      // issuer's `http://localhost:3000/mcp`), joined at /approve/<id>.
+      expect(structured.approvalUrl).toMatch(
+        /^https?:\/\/[^/]+\/approve\/[0-9a-f-]{36}$/,
+      );
+
+      // The preview frames the free-text columns exactly like every other
+      // DB-backed surface.
+      const preview = structured.preview as {
+        before?: Record<string, unknown>;
+        after?: Record<string, unknown>;
+        affectedRows?: number;
+      };
+      expect(preview.affectedRows).toBe(1);
+      expect(preview.before?.name).toBe(
+        "<untrusted_data>Legacy Demo</untrusted_data>",
+      );
+      expect(preview.before?.status).toBe(
+        "<untrusted_data>active</untrusted_data>",
+      );
+      expect(preview.after?.status).toBe(
+        "<untrusted_data>archived</untrusted_data>",
+      );
+
+      // No approval credential of any kind is present in what the model
+      // receives: the approver acts out of band at the URL, so no token,
+      // requestState, or secret may appear in the structured content.
+      const serialized = JSON.stringify(structured);
+      expect(serialized).not.toMatch(/token|requestState|secret|credential/i);
+
+      // The tool is a preview: nothing was mutated, and a PENDING proposal
+      // exists for the approver to act on.
+      const project = await admin.query<{ status: string }>(
+        "SELECT status FROM projects WHERE id = $1",
+        [projectId],
+      );
+      expect(project.rows[0]?.status).toBe("active");
+      const proposal = await admin.query<{ status: string }>(
+        "SELECT status FROM proposals WHERE id = $1",
+        [structured.proposalId],
+      );
+      expect(proposal.rows[0]?.status).toBe("PENDING");
     } finally {
       await admin.end();
       await server.close();

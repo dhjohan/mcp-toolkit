@@ -7,13 +7,15 @@
  *
  *   1.  No token, no access (401 from the bearer wall).
  *   2.  Discovery filters tools by the token's scopes.
- *   3.  Tenant isolation: tenant A never sees tenant B's projects.
+ *   3.  Tenant isolation: every query is pinned to the verified tenant.
  *   4.  Mutations are refused without `mcp:write` (403 insufficient_scope).
  *   5.  A mutation becomes an MRTR proposal: the model receives only a
  *       requestState and an approval URL, never a credential.
  *   6.  Separation of duties: the requester cannot approve their own change.
- *   7.  An approver decides out of band; the retry executes exactly once.
- *   8.  Every step above is on the hash-chained audit ledger, verified live.
+ *   7.  An approver reviews and decides out of band.
+ *   8.  The retry executes exactly once.
+ *   9.  The audit ledger observed everything, and verifies.
+ *   10. Audit reads are scoped too.
  *
  * Everything binds to 127.0.0.1, keys are generated in memory per run, and no
  * secret is ever printed or hardcoded. The app connects as the restricted

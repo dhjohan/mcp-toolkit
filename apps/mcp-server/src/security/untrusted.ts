@@ -90,7 +90,15 @@ function sanitizeValue(value: unknown): unknown {
     for (const [key, item] of Object.entries(
       value as Record<string, unknown>,
     )) {
-      result[key] = sanitizeValue(item);
+      // An own key named "__proto__" must not mutate the returned object's
+      // prototype; define the property instead of assigning to it (same
+      // hardening as the redactor in src/redact/redact.ts).
+      Object.defineProperty(result, key, {
+        value: sanitizeValue(item),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     return result;
   }
