@@ -151,4 +151,17 @@ describe("sanitizeStructured", () => {
     expect(sanitizeStructured(42)).toBe(42);
     expect(sanitizeStructured(null)).toBe(null);
   });
+
+  it("never lets an own __proto__ key mutate the result's prototype", () => {
+    const input = JSON.parse('{"__proto__":{"polluted":true}}');
+    const result = sanitizeStructured(input) as Record<string, unknown>;
+
+    expect(Object.prototype.hasOwnProperty.call(result, "__proto__")).toBe(
+      true,
+    );
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    expect(
+      (Object.prototype as Record<string, unknown>).polluted,
+    ).toBeUndefined();
+  });
 });

@@ -27,6 +27,7 @@ import { dryRunInTenantTransaction } from "./db/dryrun.js";
 import { withTenantTransaction } from "./db/pool.js";
 import { createProposal } from "./db/proposals.js";
 import {
+  InvalidCursorError,
   listProjects,
   listProjectsInputSchema,
   updateProjectStatus,
@@ -168,6 +169,36 @@ function auditContext(
   };
 }
 
+/** Error carrying a fixed, client-safe message intended for MCP tool callers. */
+class ToolUserError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ToolUserError";
+  }
+}
+
+/**
+ * Re-throws safe, intentional tool errors unchanged and masks unexpected
+ * internal errors (e.g. PostgreSQL lock/statement timeouts or connection
+ * loss) behind a fixed message, so raw driver text (codes, table or
+ * constraint names) never reaches the caller. Only typed metadata is written
+ * to stderr — never the error message itself.
+ */
+function sanitizeToolError(tool: string, error: unknown): never {
+  if (error instanceof ToolUserError || error instanceof InvalidCursorError) {
+    throw error;
+  }
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code)
+      : "unknown";
+  const name = error instanceof Error ? error.name : "unknown";
+  process.stderr.write(
+    `${JSON.stringify({ event: "tool_error", tool, code, name })}\n`,
+  );
+  throw new Error("Operation failed; please try again");
+}
+
 /**
  * Builds a fresh MCP server instance for one request.
  *
@@ -248,6 +279,8 @@ export function buildServer(
             ],
             structuredContent,
           };
+        } catch (error) {
+          sanitizeToolError("get_server_status", error);
         } finally {
           await emitToolAudit(deps.auditSink, { ...audit, outcome });
         }
@@ -328,6 +361,8 @@ export function buildServer(
               ],
               structuredContent,
             };
+          } catch (error) {
+            sanitizeToolError("list_projects", error);
           } finally {
             await emitToolAudit(deps.auditSink, { ...audit, outcome });
           }
@@ -370,7 +405,9 @@ export function buildServer(
                 echoed.toolName !== toolName ||
                 echoed.canonicalArgsHash !== argsHash
               ) {
-                throw new Error("Approval state does not match this request");
+                throw new ToolUserError(
+                  "Approval state does not match this request",
+                );
               }
               const executed = await executeProjectStatusChange(pool, {
                 tenantId: audit.tenantId,
@@ -452,9 +489,11 @@ export function buildServer(
                 case "ARGS_MISMATCH":
                   // Arguments changed since approval: the proposal stays
                   // APPROVED and the request is refused — never marked stale.
-                  throw new Error("Approval state does not match this request");
+                  throw new ToolUserError(
+                    "Approval state does not match this request",
+                  );
                 case "NOT_FOUND":
-                  throw new Error("Proposal not found");
+                  throw new ToolUserError("Proposal not found");
                 case "EXPIRED":
                   // Falls through: the proposal is dead, so a fresh
                   // proposal and approval round is started below.
@@ -470,7 +509,7 @@ export function buildServer(
               (client) => updateProjectStatus(client, audit.tenantId, args),
             );
             if (preview.affectedRows === 0) {
-              throw new Error("Project not found for this tenant");
+              throw new ToolUserError("Project not found for this tenant");
             }
 
             // Persist the proposal only after the preview is discarded. The
@@ -574,6 +613,8 @@ export function buildServer(
               ],
               structuredContent,
             };
+          } catch (error) {
+            sanitizeToolError("update_project_status", error);
           } finally {
             await emitToolAudit(deps.auditSink, { ...audit, outcome });
           }
