@@ -204,7 +204,7 @@ logic — and `/api/audit/head` was added so an off-system witness can detect
 tail truncation. Tamper-evident, not superuser-proof; signed chain-head
 checkpoints remain a considered, unbuilt enhancement.
 
-### Step 8 — Hardening and packaging 🔶
+### Step 8 — Hardening and packaging ✅
 
 Hardening and packaging slices merged in order, one PR each: the audit
 verify-cache contract fix (✅ PR #30, `8105135`), the architecture decision
@@ -214,10 +214,13 @@ driver, machine/runtime collector, and report template (✅ PR #33, `2a2a808`).
 The closeout slice reconciles README, ARCHITECTURE, PROTOCOL, PLAN, and
 AGENTS with that state.
 
-🔶 Remaining: the k6 benchmark run itself. `k6: NOT RUN`
-at packaging time, so `docs/BENCHMARKS.md` carries `NOT RUN` cells and this
-step is deliberately not ✅. ADRs, demo, harness, and doc sync complete; k6
-benchmark run pending local k6 execution. No unmeasured p95 claims.
+✅ The k6 benchmark run completed on the documented environment (k6 v2.4.0):
+`docs/BENCHMARKS.md` now carries measured guardrail-overhead and end-to-end
+numbers, an unguarded/guarded/target-load breakdown, and the marginal cost of
+the durable audit write. Every figure comes from a real k6 summary run; nothing
+is estimated. The 300–500 req/s figure remains a target, not a claim — the
+measured achieved rates and the dropped-iteration counts are reported as-is,
+including where the target load exceeded what this hardware sustains.
 
 Benchmarks report two numbers separately at the target load: in-process +
 Valkey guardrail overhead vs. full end-to-end latency including the Postgres

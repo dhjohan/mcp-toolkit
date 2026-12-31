@@ -84,7 +84,7 @@ Both scripts are idempotent; keys are generated in memory per run and nothing se
 
 ## Benchmarks
 
-The benchmark harness and k6 driver live in `benchmarks/`, with the exact procedure and the report template in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). No performance number is claimed anywhere in this repository until a real k6 run fills in that report; the harness itself is runnable today:
+The benchmark harness and k6 driver live in `benchmarks/`, with the exact procedure and the measured report in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). A real k6 run has filled the report; the numbers there are measured on the documented environment, not projected. The harness itself is runnable today:
 
 ```bash
 npx --yes pnpm@12.29.0 --filter @mcp-guard/mcp-server bench:harness

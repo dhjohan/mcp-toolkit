@@ -1,9 +1,9 @@
 # MCP Guard — Architecture
 
-**Last updated:** 2026-12-30 · **Status:** Steps 1–7 merged to `main` (Step 6
+**Last updated:** 2026-12-30 · **Status:** Steps 1–8 merged to `main` (Step 6
 complete except the deferred Ed25519 fallback); Step 8 hardening and packaging
-merged except the k6 benchmark run itself (`k6: NOT RUN`; ADRs, local
-demo, benchmark harness, and doc sync are in) ·
+is complete, including the k6 benchmark run (`k6: RUN`; ADRs, local demo,
+benchmark harness, measured report, and doc sync are in) ·
 **Binding rules:** [AGENTS.md](AGENTS.md)
 
 This document describes the system as it exists today, plus explicitly marked
@@ -22,8 +22,9 @@ and verified exactly-once execution (Step 6), and a durable, hash-chained
 audit ledger with a verification/query API and a minimal console (Step 7). It
 is **not** a production authorization boundary yet: it binds to loopback only.
 Step 8 hardening and packaging (verify-cache fix, ADRs, local demo, benchmark
-harness, doc sync) of [docs/PLAN.md](docs/PLAN.md) has landed; the k6 benchmark
-run itself is still pending (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+harness, measured report, doc sync) of [docs/PLAN.md](docs/PLAN.md) has landed;
+the k6 benchmark run is complete (see
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ## 2. Tech stack (exact versions)
 
@@ -75,7 +76,7 @@ contract.
 │   ├── PLAN.md             # Canonical implementation plan (living)
 │   ├── PLAN_REVIEW.md      # 2026-12-18 review record (historical)
 │   ├── PROTOCOL.md         # Wire contract — must change with wire behavior
-│   ├── BENCHMARKS.md       # Benchmark procedure + report (NOT RUN until a real k6 run)
+│   ├── BENCHMARKS.md       # Benchmark procedure + measured report (k6 run complete)
 │   └── adr/                # Architecture decision records (Step 8)
 ├── tests/
 │   └── repo-hygiene.test.mjs  # Governance-file and hygiene assertions (node --test)
@@ -381,8 +382,8 @@ These are hard stops, not preferences (see also [AGENTS.md](AGENTS.md)):
 - The audit hash chain is tamper-evident, not tamper-proof against a database superuser (who can disable triggers and rewrite rows); `GET /api/audit/head` lets an off-system witness detect tail truncation, and signed chain-head checkpoints remain a considered, unbuilt enhancement.
 - The audit console is a minimal debugging surface (read-only, GET-only, sessionStorage bearer token); it has no approve/reject logic — approvals stay at the `/approve/:proposalId` endpoint.
 - Database integration tests (`test/db.test.ts`) require a Docker daemon; they are skipped where Docker is unavailable (e.g. a Windows box without Docker Desktop) and run for real in CI.
-- `pnpm audit` reports a small number of **moderate** advisories (five at the time of writing) across dev-only tooling (`uuid`, `glob`, `minimatch` via `dockerode`/`archiver` in the `testcontainers` tree, and `minimatch` via the root `eslint` tree). The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
-- Steps 1–7 are merged to `main`; the per-step PR mapping lives in the `docs/PLAN.md` step headings. Open items: the deferred Ed25519 approval fallback (Step 6) and the k6 benchmark run itself (Step 8 tooling is merged; the run is pending a machine with k6 installed — see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+- `pnpm audit` reports a small number of **moderate** advisories (six at the time of writing: `uuid`, two `glob`, three `minimatch`) across dev-only tooling — five in the `testcontainers` tree (via `dockerode`/`archiver`) and one in the root `eslint` tree. The mandatory gate is `--audit-level high`, which passes; these are tracked, not waived, and only affect test tooling.
+- Steps 1–8 are merged to `main`; the per-step PR mapping lives in the `docs/PLAN.md` step headings. The only remaining open item is the deferred Ed25519 approval fallback (Step 6); the k6 benchmark run is complete (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ## 10. Verification
 
