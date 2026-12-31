@@ -186,8 +186,8 @@ trigger (row triggers alone do not block `TRUNCATE`).
 the tip hash (genesis `'0'.repeat(64)`), and hash canonical fields with the same
 JCS encoder used for `canonicalArgsHash`. `UNIQUE(prev_hash)` rejects forks.
 
-**Verification:** `GET /api/audit/verify` reads rows by `seq_id ASC` (single
-snapshot; full-table scan unless chunked) and returns `{ valid,
+**Verification:** `GET /api/audit/verify` reads rows in bounded keyset batches
+(`REPEATABLE READ READ ONLY` snapshot) and returns `{ valid,
 totalVerified, brokenAtSeqId }`. Document that the chain is tamper-_evident_,
 not superuser-proof; signed chain-head checkpoints are a considered
 enhancement.

@@ -34,6 +34,9 @@
  *   MAX_VUS     upper VU bound (default 200)
  *   CHECK_BODY  set to "1" during preflight smoke checks to keep response
  *               bodies and verify there is no JSON-RPC or tool error
+ *   ENABLE_THRESHOLDS  set to "1" to enforce the pass/fail thresholds (two
+ *               hard gates plus scenario-specific latency budgets). Leave
+ *               unset for report-only saturation-discovery runs.
  */
 
 import http from "k6/http";
@@ -74,9 +77,21 @@ export const options = {
       maxVUs: MAX_VUS,
     },
   },
-  // Reporting only: thresholds are a follow-up decision once real numbers
-  // exist. This file must never imply a pass/fail gate that was never run.
-  thresholds: {},
+  // Opt-in gates, enabled only with ENABLE_THRESHOLDS=1. The two hard gates
+  // (no failures, all checks) plus scenario-specific latency budgets (guardrails
+  // p50 < 25 ms / p95 < 150 ms; end-to-end p50 < 150 ms / p95 < 500 ms).
+  // Leave unset during saturation-discovery runs such as RATE=500 — there is
+  // no meaningful latency budget there, and the driver is then report-only.
+  thresholds:
+    __ENV.ENABLE_THRESHOLDS === "1"
+      ? {
+          http_req_failed: ["rate==0"],
+          checks: ["rate==1"],
+          ...(SCENARIO === "guardrails"
+            ? { http_req_duration: ["p(50)<25", "p(95)<150"] }
+            : { http_req_duration: ["p(50)<150", "p(95)<500"] }),
+        }
+      : {},
   discardResponseBodies: !CHECK_BODY,
 };
 

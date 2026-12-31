@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 import { CanonicalizationError } from "../canonical/jcs.js";
 import {
@@ -43,6 +43,52 @@ export type ChainVerificationResult = {
   brokenAtSeqId: number | null;
 };
 
+type WalkState = {
+  /** Hash expected to be the `prev_hash` of the next row. */
+  expectedPrev: string;
+  /** Rows that verified cleanly so far. */
+  verified: number;
+};
+
+/**
+ * Verifies a single row against the walk state. Returns a failure result when
+ * the row is broken — either a bad hash/link or an unserializable row —
+ * or `null` when the row is clean and the state must advance.
+ */
+function stepChainRow(
+  row: AuditEventRow,
+  state: WalkState,
+): ChainVerificationResult | null {
+  try {
+    const fields = auditEventFieldsFromRow(row);
+    if (
+      row.prev_hash !== state.expectedPrev ||
+      computeAuditRowHash(fields) !== row.row_hash
+    ) {
+      return {
+        valid: false,
+        totalVerified: state.verified,
+        brokenAtSeqId: Number(row.seq_id),
+      };
+    }
+  } catch (error) {
+    // An unserializable row cannot be verified: it is broken at this point
+    // (never a silent pass and never an unhandled exception escaping the
+    // verification path).
+    if (!(error instanceof CanonicalizationError)) {
+      throw error;
+    }
+    return {
+      valid: false,
+      totalVerified: state.verified,
+      brokenAtSeqId: Number(row.seq_id),
+    };
+  }
+  state.expectedPrev = row.row_hash;
+  state.verified += 1;
+  return null;
+}
+
 /**
  * Pure chain walk over rows already in `seq_id` ASC order. Kept separate
  * from the database read so the exact checks are unit-testable.
@@ -50,54 +96,80 @@ export type ChainVerificationResult = {
 export function verifyChainRows(
   rows: AuditEventRow[],
 ): ChainVerificationResult {
-  let expectedPrev = AUDIT_GENESIS_HASH;
-  let verified = 0;
+  const state: WalkState = { expectedPrev: AUDIT_GENESIS_HASH, verified: 0 };
   for (const row of rows) {
-    let fields;
-    try {
-      fields = auditEventFieldsFromRow(row);
-      if (
-        row.prev_hash !== expectedPrev ||
-        computeAuditRowHash(fields) !== row.row_hash
-      ) {
-        return {
-          valid: false,
-          totalVerified: verified,
-          brokenAtSeqId: Number(row.seq_id),
-        };
-      }
-    } catch (error) {
-      // An unserializable row cannot be verified: it is broken at this point
-      // (never a silent pass and never an unhandled exception escaping the
-      // verification path).
-      if (!(error instanceof CanonicalizationError)) {
-        throw error;
-      }
-      return {
-        valid: false,
-        totalVerified: verified,
-        brokenAtSeqId: Number(row.seq_id),
-      };
+    const failure = stepChainRow(row, state);
+    if (failure) {
+      return failure;
     }
-    expectedPrev = row.row_hash;
-    verified += 1;
   }
-  return { valid: true, totalVerified: verified, brokenAtSeqId: null };
+  return { valid: true, totalVerified: state.verified, brokenAtSeqId: null };
 }
 
 /**
- * Reads the whole chain in one statement (a single snapshot) and verifies
- * it. Deliberately simple: at this scale a full scan is cheap, and the
- * alternative (streaming cursors) adds failure modes without changing what
- * can be detected. Documented cost: O(table) per verification.
+ * Default batch size for the bounded-memory walker. Reading in keyset batches
+ * means memory stays O(batchSize) rows instead of O(table), at the same
+ * total cost as a full scan (the result is discarded row by row).
+ */
+const DEFAULT_VERIFY_BATCH_SIZE = 500;
+
+/**
+ * Walks the whole chain in bounded keyset batches inside a single
+ * `REPEATABLE READ READ ONLY` snapshot, so concurrent appends can neither
+ * cause cross-batch drift (the snapshot is held) nor make the table look
+ * shorter or longer than it was at the start of the scan.
  */
 export async function verifyAuditChain(
   pool: Pool,
+  batchSize: number = DEFAULT_VERIFY_BATCH_SIZE,
 ): Promise<ChainVerificationResult> {
-  const result = await pool.query<AuditEventRow>(
-    `SELECT ${AUDIT_EVENT_COLUMNS} FROM audit.audit_events ORDER BY seq_id ASC`,
-  );
-  return verifyChainRows(result.rows);
+  const size = Math.max(1, Math.trunc(batchSize));
+  const client: PoolClient = await pool.connect();
+  let releaseError: Error | undefined;
+  try {
+    await client.query(
+      "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    );
+    const state: WalkState = { expectedPrev: AUDIT_GENESIS_HASH, verified: 0 };
+    let lastSeqId = "0";
+    for (;;) {
+      const result = await client.query<AuditEventRow>(
+        `SELECT ${AUDIT_EVENT_COLUMNS} FROM audit.audit_events
+          WHERE seq_id > $1::bigint
+          ORDER BY seq_id ASC
+          LIMIT $2`,
+        [lastSeqId, size],
+      );
+      if (result.rows.length === 0) {
+        break;
+      }
+      for (const row of result.rows) {
+        const failure = stepChainRow(row, state);
+        if (failure) {
+          await client.query("COMMIT");
+          return failure;
+        }
+        lastSeqId = row.seq_id;
+      }
+      if (result.rows.length < size) {
+        break;
+      }
+    }
+    await client.query("COMMIT");
+    return { valid: true, totalVerified: state.verified, brokenAtSeqId: null };
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      releaseError =
+        rollbackError instanceof Error
+          ? rollbackError
+          : new Error("rollback failed");
+    }
+    throw error;
+  } finally {
+    client.release(releaseError);
+  }
 }
 
 /** The current chain tip, for off-system witnesses. Null when empty. */
